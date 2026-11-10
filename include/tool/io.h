@@ -14,6 +14,11 @@
 // Windows to 1023 characters once made absolute. Functions that can fail return false and record why in the
 // thread's error record (error.h).
 //
+// On Windows, another process can hold a path for a moment (a virus scanner, the search indexer, a file pending
+// deletion) and refuse what touches it. Functions taking 'timeout' try again until that many milliseconds have
+// passed, then fail; 0 tries once. A refusal that is no passing hold, such as a read-only file, also waits it out.
+// Elsewhere files aren't locked, and 'timeout' goes unused.
+//
 // On the web, paths lead into Emscripten's virtual file system: preloaded files are there before main runs, and
 // files written elsewhere last until the page closes.
 
@@ -21,6 +26,13 @@
 
 namespace Tool
 {
+	//- Constants
+
+	// Milliseconds a function taking 'timeout' keeps trying a path another process holds, unless told otherwise.
+	constexpr u32 fileRetryTimeout = 1000;
+
+
+
 	//- Types
 
 	// An open file. 0 for none.
@@ -92,7 +104,7 @@ namespace Tool
 
 	//~ Open files
 
-	b8 FileOpen(File* outFile, const c8* path, OpenMode mode, u32 flags = 0);
+	b8 FileOpen(File* outFile, const c8* path, OpenMode mode, u32 flags = 0, u32 timeout = fileRetryTimeout);
 	void FileClose(File file);
 
 	u64 FileSize(File file);
@@ -107,11 +119,11 @@ namespace Tool
 	//~ Whole files
 
 	// Reads a file into one allocation from 'allocator', with a zero byte after the contents for use as text.
-	b8 FileReadAll(const c8* path, void** outData, u64* outSize, MemoryAllocator allocator);
+	b8 FileReadAll(const c8* path, void** outData, u64* outSize, MemoryAllocator allocator, u32 timeout = fileRetryTimeout);
 
 	// Writes a file in full. It goes to a temporary file first, which then replaces the file, so a crash or power
-	// loss leaves either the old contents or the new, never part of either.
-	b8 FileWriteAll(const c8* path, const void* data, u64 size);
+	// loss leaves either the old contents or the new, never part of either. 'timeout' covers both steps together.
+	b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout = fileRetryTimeout);
 
 	//~ Paths
 
@@ -119,11 +131,11 @@ namespace Tool
 	b8 FileExists(const c8* path);                     // A file, not a directory
 	b8 DirectoryExists(const c8* path);
 
-	b8 FileDelete(const c8* path);
-	b8 FileMove(const c8* from, const c8* to); // Files or directories, on the same drive. Replaces a file at 'to' in one step
+	b8 FileDelete(const c8* path, u32 timeout = fileRetryTimeout);
+	b8 FileMove(const c8* from, const c8* to, u32 timeout = fileRetryTimeout); // Files or directories, on the same drive. Replaces a file at 'to' in one step
 
-	b8 DirectoryCreate(const c8* path); // Creates missing parents too. True if it already exists
-	b8 DirectoryDelete(const c8* path); // Empty directories only
+	b8 DirectoryCreate(const c8* path, u32 timeout = fileRetryTimeout); // Creates missing parents too. True if it already exists
+	b8 DirectoryDelete(const c8* path, u32 timeout = fileRetryTimeout); // Empty directories only
 
 	// The directory holding the running executable, without a trailing '/'. "/" on the web.
 	b8 PathExecutableDirectory(c8* outPath, u32 capacity);
@@ -141,7 +153,7 @@ namespace Tool
 	//     DirectoryClose(&iterator);
 	// }
 
-	b8 DirectoryOpen(DirectoryIterator* iterator, const c8* path);
+	b8 DirectoryOpen(DirectoryIterator* iterator, const c8* path, u32 timeout = fileRetryTimeout);
 	b8 DirectoryNext(DirectoryIterator* iterator); // Steps to the next entry. False when there are no more
 	void DirectoryClose(DirectoryIterator* iterator);
 

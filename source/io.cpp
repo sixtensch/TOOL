@@ -95,7 +95,7 @@ namespace Tool
     }
 
     // Creates one directory. True if it exists afterwards. Quiet leaves failures unrecorded.
-    static b8 DirectoryMake(const c8* path, b8 quiet);
+    static b8 DirectoryMake(const c8* path, b8 quiet, u32 timeout);
 
     // An index or offset that points at nothing.
     static constexpr u32 WatchNone = ~0u;
@@ -104,7 +104,7 @@ namespace Tool
     static constexpr u32 WatchBufferSize = 64 * 1024;
 
     // What remains of 'timeout' milliseconds since 'start'.
-    static u32 WatchRemaining(Timepoint start, u32 timeout)
+    static u32 TimeoutRemaining(Timepoint start, u32 timeout)
     {
         i64 elapsed = NanosecondsSince(start) / 1000000;
         return elapsed >= (i64)timeout ? 0 : timeout - (u32)elapsed;
@@ -196,9 +196,26 @@ namespace Tool
         return ((u64)time.dwHighDateTime << 32) | time.dwLowDateTime;
     }
 
+    // After 'error' refused an operation on a path: true once it's worth another try, having waited longer each
+    // 'attempt', or false if 'error' isn't another process holding the path or 'timeout' ms since 'start' are spent.
+    static b8 RetryWait(DWORD error, Timepoint start, u32 timeout, u32* attempt)
+    {
+        if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION)
+            return false;
+
+        u32 remaining = TimeoutRemaining(start, timeout);
+        if (remaining == 0)
+            return false;
+
+        // 1, 2, 4 ... 32 ms, then 32 ms each
+        Sleep(U32Min(1u << U32Min(*attempt, 5), remaining));
+        (*attempt)++;
+        return true;
+    }
+
     //~ Open files
 
-    b8 FileOpen(File* outFile, const c8* path, OpenMode mode, u32 flags)
+    b8 FileOpen(File* outFile, const c8* path, OpenMode mode, u32 flags, u32 timeout)
     {
         *outFile = 0;
 
@@ -223,9 +240,15 @@ namespace Tool
         DWORD share = ((flags & OpenFlagsShareRead) ? FILE_SHARE_READ : 0) | ((flags & OpenFlagsShareWrite) ? FILE_SHARE_WRITE : 0);
         DWORD attributes = FILE_ATTRIBUTE_NORMAL | ((flags & OpenFlagsUnbuffered) ? FILE_FLAG_NO_BUFFERING : 0);
 
-        HANDLE handle = CreateFileW(wide.text, access, share, nullptr, disposition, attributes, nullptr);
-        if (handle == INVALID_HANDLE_VALUE)
-            return TOOL_FAIL_WINDOWS();
+        Timepoint start = TimepointNow();
+        u32 attempt = 0;
+        HANDLE handle;
+        while ((handle = CreateFileW(wide.text, access, share, nullptr, disposition, attributes, nullptr)) == INVALID_HANDLE_VALUE)
+        {
+            DWORD error = GetLastError();
+            if (!RetryWait(error, start, timeout, &attempt))
+                return TOOL_FAIL_WINDOWS_CODE(error);
+        }
 
         if (append)
         {
@@ -364,55 +387,78 @@ namespace Tool
         return true;
     }
 
-    b8 FileDelete(const c8* path)
+    b8 FileDelete(const c8* path, u32 timeout)
     {
         WidePath wide;
         if (!WidePathConvert(&wide, path))
             return false;
 
-        if (!DeleteFileW(wide.text))
-            return TOOL_FAIL_WINDOWS();
+        Timepoint start = TimepointNow();
+        u32 attempt = 0;
+        while (!DeleteFileW(wide.text))
+        {
+            DWORD error = GetLastError();
+            if (!RetryWait(error, start, timeout, &attempt))
+                return TOOL_FAIL_WINDOWS_CODE(error);
+        }
 
         return true;
     }
 
-    b8 FileMove(const c8* from, const c8* to)
+    b8 FileMove(const c8* from, const c8* to, u32 timeout)
     {
         WidePath wideFrom;
         WidePath wideTo;
         if (!WidePathConvert(&wideFrom, from) || !WidePathConvert(&wideTo, to))
             return false;
 
-        if (!MoveFileExW(wideFrom.text, wideTo.text, MOVEFILE_REPLACE_EXISTING))
-            return TOOL_FAIL_WINDOWS();
+        Timepoint start = TimepointNow();
+        u32 attempt = 0;
+        while (!MoveFileExW(wideFrom.text, wideTo.text, MOVEFILE_REPLACE_EXISTING))
+        {
+            DWORD error = GetLastError();
+            if (!RetryWait(error, start, timeout, &attempt))
+                return TOOL_FAIL_WINDOWS_CODE(error);
+        }
 
         return true;
     }
 
-    static b8 DirectoryMake(const c8* path, b8 quiet)
+    static b8 DirectoryMake(const c8* path, b8 quiet, u32 timeout)
     {
         WidePath wide;
         if (!WidePathConvert(&wide, path))
             return false;
 
-        if (CreateDirectoryW(wide.text, nullptr))
-            return true;
+        Timepoint start = TimepointNow();
+        u32 attempt = 0;
+        while (!CreateDirectoryW(wide.text, nullptr))
+        {
+            DWORD error = GetLastError();
+            if (error == ERROR_ALREADY_EXISTS && DirectoryExists(path))
+                return true;
 
-        DWORD error = GetLastError();
-        if (error == ERROR_ALREADY_EXISTS && DirectoryExists(path))
-            return true;
+            if (!RetryWait(error, start, timeout, &attempt))
+                return quiet ? false : TOOL_FAIL_WINDOWS_CODE(error);
+        }
 
-        return quiet ? false : TOOL_FAIL_WINDOWS_CODE(error);
+        return true;
     }
 
-    b8 DirectoryDelete(const c8* path)
+    b8 DirectoryDelete(const c8* path, u32 timeout)
     {
         WidePath wide;
         if (!WidePathConvert(&wide, path))
             return false;
 
-        if (!RemoveDirectoryW(wide.text))
-            return TOOL_FAIL_WINDOWS();
+        Timepoint start = TimepointNow();
+        u32 attempt = 0;
+        while (!RemoveDirectoryW(wide.text))
+        {
+            DWORD error = GetLastError();
+            if (!RetryWait(error, start, timeout, &attempt))
+                return TOOL_FAIL_WINDOWS_CODE(error);
+        }
 
         return true;
     }
@@ -499,7 +545,7 @@ namespace Tool
         iterator->info.modified = TimepointFromFileTime(data->ftLastWriteTime);
     }
 
-    b8 DirectoryOpen(DirectoryIterator* iterator, const c8* path)
+    b8 DirectoryOpen(DirectoryIterator* iterator, const c8* path, u32 timeout)
     {
         *iterator = {};
 
@@ -507,16 +553,19 @@ namespace Tool
         if (!WidePathConvert(&wide, path, L"\\*"))
             return false;
 
+        Timepoint start = TimepointNow();
+        u32 attempt = 0;
         WIN32_FIND_DATAW data = {};
-        HANDLE handle = FindFirstFileExW(wide.text, FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-        if (handle == INVALID_HANDLE_VALUE)
+        HANDLE handle;
+        while ((handle = FindFirstFileExW(wide.text, FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH)) == INVALID_HANDLE_VALUE)
         {
             // A drive's root can be empty, without even '.' and '..'
             DWORD error = GetLastError();
             if (error == ERROR_FILE_NOT_FOUND && DirectoryExists(path))
                 return true;
 
-            return TOOL_FAIL_WINDOWS_CODE(error);
+            if (!RetryWait(error, start, timeout, &attempt))
+                return TOOL_FAIL_WINDOWS_CODE(error);
         }
 
         iterator->handle = (u64)(UINT_PTR)handle;
@@ -872,7 +921,7 @@ namespace Tool
                 return true;
             }
 
-            if (!WatchCollect(state, WatchRemaining(start, timeout)))
+            if (!WatchCollect(state, TimeoutRemaining(start, timeout)))
                 return false;
         }
     }
@@ -920,8 +969,9 @@ namespace Tool
 
     //~ Open files
 
-    b8 FileOpen(File* outFile, const c8* path, OpenMode mode, u32 flags)
+    b8 FileOpen(File* outFile, const c8* path, OpenMode mode, u32 flags, u32 timeout)
     {
+        (void)timeout;
         *outFile = 0;
 
         i32 options = O_CLOEXEC;
@@ -1095,24 +1145,27 @@ namespace Tool
         return true;
     }
 
-    b8 FileDelete(const c8* path)
+    b8 FileDelete(const c8* path, u32 timeout)
     {
+        (void)timeout;
         if (unlink(path) != 0)
             return TOOL_FAIL_ERRNO();
 
         return true;
     }
 
-    b8 FileMove(const c8* from, const c8* to)
+    b8 FileMove(const c8* from, const c8* to, u32 timeout)
     {
+        (void)timeout;
         if (rename(from, to) != 0)
             return TOOL_FAIL_ERRNO();
 
         return true;
     }
 
-    static b8 DirectoryMake(const c8* path, b8 quiet)
+    static b8 DirectoryMake(const c8* path, b8 quiet, u32 timeout)
     {
+        (void)timeout;
         if (mkdir(path, 0777) == 0)
             return true;
 
@@ -1124,8 +1177,9 @@ namespace Tool
         return quiet ? false : TOOL_FAIL_ERRNO();
     }
 
-    b8 DirectoryDelete(const c8* path)
+    b8 DirectoryDelete(const c8* path, u32 timeout)
     {
+        (void)timeout;
         if (rmdir(path) != 0)
             return TOOL_FAIL_ERRNO();
 
@@ -1218,8 +1272,9 @@ namespace Tool
 
     //~ Directory listing
 
-    b8 DirectoryOpen(DirectoryIterator* iterator, const c8* path)
+    b8 DirectoryOpen(DirectoryIterator* iterator, const c8* path, u32 timeout)
     {
+        (void)timeout;
         *iterator = {};
 
         DIR* directory = opendir(path);
@@ -1821,7 +1876,7 @@ namespace Tool
                 return true;
             }
 
-            if (!WatchFill(state, WatchRemaining(start, timeout)) && !state->failed)
+            if (!WatchFill(state, TimeoutRemaining(start, timeout)) && !state->failed)
                 return false;
         }
     }
@@ -1878,8 +1933,8 @@ namespace Tool
         return PathInfoGet(path, &info) && info.directory;
     }
 
-    // Creates each parent on the way quietly, as some can't be created but exist, like a drive or the root.
-    b8 DirectoryCreate(const c8* path)
+    // Creates each parent on the way quietly and once, as some can't be created but exist, like a drive or the root.
+    b8 DirectoryCreate(const c8* path, u32 timeout)
     {
         c8 partial[PathCapacity];
         if (!PathCopy(partial, path))
@@ -1898,20 +1953,20 @@ namespace Tool
 
             c8 separator = partial[i];
             partial[i] = 0;
-            DirectoryMake(partial, true);
+            DirectoryMake(partial, true, 0);
             partial[i] = separator;
         }
 
-        return DirectoryMake(partial, false);
+        return DirectoryMake(partial, false, timeout);
     }
 
-    b8 FileReadAll(const c8* path, void** outData, u64* outSize, MemoryAllocator allocator)
+    b8 FileReadAll(const c8* path, void** outData, u64* outSize, MemoryAllocator allocator, u32 timeout)
     {
         *outData = nullptr;
         *outSize = 0;
 
         File file = 0;
-        if (!FileOpen(&file, path, OpenModeRead))
+        if (!FileOpen(&file, path, OpenModeRead, 0, timeout))
             return false;
 
         u64 size = FileSize(file);
@@ -1950,14 +2005,15 @@ namespace Tool
         return true;
     }
 
-    b8 FileWriteAll(const c8* path, const void* data, u64 size)
+    b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout)
     {
         c8 temporary[PathCapacity];
         if (!PathCopy(temporary, path, ".tmp"))
             return false;
 
+        Timepoint start = TimepointNow();
         File file = 0;
-        if (!FileOpen(&file, temporary, OpenModeNewOrOverwrite))
+        if (!FileOpen(&file, temporary, OpenModeNewOrOverwrite, 0, timeout))
             return false;
 
         // On disk before it replaces anything
@@ -1965,10 +2021,10 @@ namespace Tool
         FileClose(file);
 
         if (success)
-            success = FileMove(temporary, path);
+            success = FileMove(temporary, path, TimeoutRemaining(start, timeout));
 
         if (!success)
-            FileDelete(temporary);
+            FileDelete(temporary, TimeoutRemaining(start, timeout));
 
         return success;
     }

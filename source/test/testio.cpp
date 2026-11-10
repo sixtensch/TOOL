@@ -256,6 +256,43 @@ static void WriteSmall(const c8* path, const c8* text)
 	FileClose(file);
 }
 
+static void CloseLater(void* data)
+{
+	ThreadSleep(100);
+	FileClose(*(File*)data);
+}
+
+// A path another process holds is refused at once without a timeout, and goes through once it's let go within one.
+// Only Windows locks files.
+static void TestHeld()
+{
+#if TOOL_WINDOWS
+	const c8* path = "tooltest_io/held.txt";
+	WriteSmall(path, "old");
+
+	File held = 0;
+	File file = 0;
+	TOOL_ASSERT(FileOpen(&held, path, OpenModeRead));
+	TOOL_ASSERT(!FileOpen(&file, path, OpenModeRead, 0, 0) && file == 0);
+	TOOL_ASSERT(!FileWriteAll(path, "new", 3, 0) && !FileExists("tooltest_io/held.txt.tmp"));
+	TOOL_ASSERT(!FileDelete(path, 0));
+
+	Timepoint start = TimepointNow();
+	TOOL_ASSERT(!FileDelete(path, 100));
+	TOOL_ASSERT(NanosecondsSince(start) >= 100000000ll);
+
+	Thread thread = ThreadCreate(CloseLater, &held);
+	TOOL_ASSERT(FileWriteAll(path, "new", 3, 5000), "%s", ErrorMessage());
+	ThreadJoin(thread);
+
+	void* data = nullptr;
+	u64 size = 0;
+	TOOL_ASSERT(FileReadAll(path, &data, &size, Allocator()) && size == 3 && memcmp(data, "new", 3) == 0);
+	AllocatorDealloc(Allocator(), data);
+	TOOL_ASSERT(FileDelete(path));
+#endif
+}
+
 static void TestWatch()
 {
 	TOOL_ASSERT(DirectoryCreate("tooltest_io/watch"));
@@ -338,6 +375,7 @@ void TestIO()
 	TestPaths();
 	TestListing();
 	TestLongPaths();
+	TestHeld();
 	TestWatch();
 
 	DeleteTree(root);
