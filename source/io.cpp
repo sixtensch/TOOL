@@ -363,9 +363,33 @@ namespace Tool
 
     //~ Paths
 
-    b8 PathInfoGet(const c8* path, PathInfo* outInfo)
+    // A reparse point naming another path, as a symbolic link or a junction does, rather than one keeping its own
+    // contents elsewhere, as a cloud file does. 'tag' is only read for reparse points.
+    static b8 AttributesAreLink(DWORD attributes, DWORD tag)
+    {
+        return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(tag);
+    }
+
+    // The reparse tag only comes with a listing. One that can't be read is taken for a link, so it's never followed.
+    static b8 PathIsLink(const wchar_t* path, DWORD attributes)
+    {
+        if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+            return false;
+
+        WIN32_FIND_DATAW data = {};
+        HANDLE handle = FindFirstFileExW(path, FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+        if (handle == INVALID_HANDLE_VALUE)
+            return true;
+
+        FindClose(handle);
+        return AttributesAreLink(data.dwFileAttributes, data.dwReserved0);
+    }
+
+    // False on a failure, which is recorded. Nothing at 'path' is no failure: 'outThere' says whether anything is.
+    static b8 PathLook(const c8* path, PathInfo* outInfo, b8* outThere)
     {
         *outInfo = {};
+        *outThere = false;
 
         WidePath wide;
         if (!WidePathConvert(&wide, path))
@@ -376,15 +400,23 @@ namespace Tool
         {
             DWORD error = GetLastError();
             if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_INVALID_NAME)
-                return false;
+                return true;
 
             return TOOL_FAIL_WINDOWS_CODE(error);
         }
 
+        *outThere = true;
         outInfo->directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        outInfo->link = PathIsLink(wide.text, data.dwFileAttributes);
         outInfo->size = outInfo->directory ? 0 : ((u64)data.nFileSizeHigh << 32) | data.nFileSizeLow;
         outInfo->modified = TimepointFromFileTime(data.ftLastWriteTime);
         return true;
+    }
+
+    b8 PathInfoGet(const c8* path, PathInfo* outInfo)
+    {
+        b8 there = false;
+        return PathLook(path, outInfo, &there) && there;
     }
 
     b8 FileDelete(const c8* path, u32 timeout)
@@ -461,6 +493,12 @@ namespace Tool
         }
 
         return true;
+    }
+
+    // A link to a directory goes as a directory does, leaving what it points at alone.
+    static b8 LinkDelete(const c8* path, const PathInfo* info, u32 timeout)
+    {
+        return info->directory ? DirectoryDelete(path, timeout) : FileDelete(path, timeout);
     }
 
     b8 PathExecutableDirectory(c8* outPath, u32 capacity)
@@ -541,6 +579,7 @@ namespace Tool
             iterator->name[0] = 0;
 
         iterator->info.directory = (data->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        iterator->info.link = AttributesAreLink(data->dwFileAttributes, data->dwReserved0);
         iterator->info.size = iterator->info.directory ? 0 : ((u64)data->nFileSizeHigh << 32) | data->nFileSizeLow;
         iterator->info.modified = TimepointFromFileTime(data->ftLastWriteTime);
     }
@@ -1128,21 +1167,39 @@ namespace Tool
 
     //~ Paths
 
-    b8 PathInfoGet(const c8* path, PathInfo* outInfo)
+    // Through a link to what it points at, or the link itself if that's gone. 'status' is the entry's own, unfollowed.
+    static void PathInfoFromEntry(PathInfo* info, i32 directory, const c8* path, const struct stat* status)
+    {
+        b8 link = S_ISLNK(status->st_mode);
+        struct stat target = {};
+        PathInfoFromStat(info, link && fstatat(directory, path, &target, 0) == 0 ? &target : status);
+        info->link = link;
+    }
+
+    // False on a failure, which is recorded. Nothing at 'path' is no failure: 'outThere' says whether anything is.
+    static b8 PathLook(const c8* path, PathInfo* outInfo, b8* outThere)
     {
         *outInfo = {};
+        *outThere = false;
 
         struct stat status = {};
-        if (stat(path, &status) != 0)
+        if (lstat(path, &status) != 0)
         {
             if (errno == ENOENT || errno == ENOTDIR)
-                return false;
+                return true;
 
             return TOOL_FAIL_ERRNO();
         }
 
-        PathInfoFromStat(outInfo, &status);
+        *outThere = true;
+        PathInfoFromEntry(outInfo, AT_FDCWD, path, &status);
         return true;
+    }
+
+    b8 PathInfoGet(const c8* path, PathInfo* outInfo)
+    {
+        b8 there = false;
+        return PathLook(path, outInfo, &there) && there;
     }
 
     b8 FileDelete(const c8* path, u32 timeout)
@@ -1184,6 +1241,13 @@ namespace Tool
             return TOOL_FAIL_ERRNO();
 
         return true;
+    }
+
+    // A link is a name alone, whatever it points at.
+    static b8 LinkDelete(const c8* path, const PathInfo* info, u32 timeout)
+    {
+        (void)info;
+        return FileDelete(path, timeout);
     }
 
     b8 PathExecutableDirectory(c8* outPath, u32 capacity)
@@ -1311,12 +1375,10 @@ namespace Tool
             memcpy(iterator->name, entry->d_name, length);
             iterator->name[length] = 0;
 
-            // Through links to what they point at, or the link itself if that's gone
             struct stat status = {};
             iterator->info = {};
-            if (fstatat(dirfd(directory), entry->d_name, &status, 0) == 0 ||
-                fstatat(dirfd(directory), entry->d_name, &status, AT_SYMLINK_NOFOLLOW) == 0)
-                PathInfoFromStat(&iterator->info, &status);
+            if (fstatat(dirfd(directory), entry->d_name, &status, AT_SYMLINK_NOFOLLOW) == 0)
+                PathInfoFromEntry(&iterator->info, dirfd(directory), entry->d_name, &status);
 
             return true;
         }
@@ -1958,6 +2020,79 @@ namespace Tool
         }
 
         return DirectoryMake(partial, false, timeout);
+    }
+
+    // Empties and deletes the directory at 'path', 'length' bytes in a buffer of PathCapacity that each level extends
+    // and gives back, so a level costs one listing and no path of its own.
+    static b8 DirectoryDeleteBelow(c8* path, u32 length, u32 timeout)
+    {
+        DirectoryIterator iterator;
+        if (!DirectoryOpen(&iterator, path, timeout))
+            return false;
+
+        b8 deleted = true;
+        while (DirectoryNext(&iterator))
+        {
+            // A name that couldn't be converted comes empty, and would name the directory itself
+            if (iterator.name[0] == 0)
+            {
+                deleted = TOOL_FAIL("An entry in %s has a name that can't be read.", path);
+                continue;
+            }
+
+            u32 below = length;
+            path[below++] = '/';
+            for (const c8* c = iterator.name; *c != 0 && below < PathCapacity; c++)
+                path[below++] = *c;
+            if (below >= PathCapacity)
+            {
+                path[length] = 0;
+                deleted = TOOL_FAIL("Path too long: %.64s/%s", path, iterator.name);
+                continue;
+            }
+            path[below] = 0;
+
+            b8 entry;
+            if (iterator.info.link)
+                entry = LinkDelete(path, &iterator.info, timeout);
+            else if (iterator.info.directory)
+                entry = DirectoryDeleteBelow(path, below, timeout);
+            else
+                entry = FileDelete(path, timeout);
+
+            deleted = entry && deleted;
+            path[length] = 0;
+        }
+        DirectoryClose(&iterator);
+
+        // Not tried with something left in it, so the reason recorded stays what was left's
+        return deleted && DirectoryDelete(path, timeout);
+    }
+
+    b8 DirectoryDeleteTree(const c8* path, u32 timeout)
+    {
+        PathInfo info = {};
+        b8 there = false;
+        if (!PathLook(path, &info, &there))
+            return false;
+        if (!there)
+            return true;
+        if (info.link)
+            return LinkDelete(path, &info, timeout);
+        if (!info.directory)
+            return TOOL_FAIL("%s is a file, not a directory.", path);
+
+        c8 walked[PathCapacity];
+        if (!PathCopy(walked, path))
+            return false;
+
+        u32 length = 0;
+        while (walked[length] != 0)
+            length++;
+        while (length > 1 && PathIsSeparator(walked[length - 1]))
+            walked[--length] = 0;
+
+        return DirectoryDeleteBelow(walked, length, timeout);
     }
 
     b8 FileReadAll(const c8* path, void** outData, u64* outSize, MemoryAllocator allocator, u32 timeout)

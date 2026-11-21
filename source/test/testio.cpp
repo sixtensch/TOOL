@@ -3,32 +3,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#if TOOL_UNIX
+#include <unistd.h>
+#endif
+
 using namespace Tool;
 
 
 
 static const c8* root = "tooltest_io";
-
-// Deletes a directory and everything in it.
-static void DeleteTree(const c8* path)
-{
-	DirectoryIterator iterator;
-	if (!DirectoryOpen(&iterator, path))
-		return;
-
-	while (DirectoryNext(&iterator))
-	{
-		c8 child[2048];
-		snprintf(child, sizeof(child), "%s/%s", path, iterator.name);
-		if (iterator.info.directory)
-			DeleteTree(child);
-		else
-			TOOL_ASSERT(FileDelete(child));
-	}
-
-	DirectoryClose(&iterator);
-	TOOL_ASSERT(DirectoryDelete(path));
-}
 
 static u8 Pattern(u64 i)
 {
@@ -201,6 +184,80 @@ static void TestListing()
 	TOOL_ASSERT(!DirectoryOpen(&iterator, "tooltest_io/list/one.txt"));
 }
 
+// Makes 'link' point at the directory 'target': a junction on Windows, which needs no privilege, a symbolic link
+// elsewhere.
+static void LinkMake(const c8* link, const c8* target)
+{
+	c8 absolute[1024];
+	TOOL_ASSERT(PathAbsolute(target, absolute, sizeof(absolute)));
+
+#if TOOL_WINDOWS
+	c8 name[1024];
+	CStr8Copy(name, link, sizeof(name));
+	for (c8* c = name; *c != 0; c++)
+		if (*c == '/')
+			*c = '\\';
+	for (c8* c = absolute; *c != 0; c++)
+		if (*c == '/')
+			*c = '\\';
+
+	const c8* arguments[] = { "cmd", "/c", "mklink", "/J", name, absolute };
+	Process process = {};
+	TOOL_ASSERT(ProcessStart(&process, arguments, 6));
+	c8 output[512];
+	u64 read = 0;
+	while (ProcessRead(&process, output, sizeof(output), &read) && read > 0)
+		;
+	i32 code = -1;
+	TOOL_ASSERT(ProcessWait(&process, &code) && code == 0, "mklink /J %s %s failed with %d", name, absolute, code);
+	ProcessClose(&process);
+#else
+	TOOL_ASSERT(symlink(absolute, link) == 0);
+#endif
+}
+
+static void TestDeleteTree()
+{
+	// Everything below goes, but a link goes alone: what it points at stays.
+	TOOL_ASSERT(DirectoryCreate("tooltest_io/kept/inner"));
+	TOOL_ASSERT(FileWriteAll("tooltest_io/kept/inner/file.txt", "kept", 4));
+	TOOL_ASSERT(DirectoryCreate("tooltest_io/tree/a/b"));
+	TOOL_ASSERT(FileWriteAll("tooltest_io/tree/a/b/file.txt", "gone", 4));
+	TOOL_ASSERT(FileWriteAll("tooltest_io/tree/top.txt", "gone", 4));
+	LinkMake("tooltest_io/tree/a/link", "tooltest_io/kept");
+
+	PathInfo info = {};
+	TOOL_ASSERT(PathInfoGet("tooltest_io/tree/a/link", &info) && info.link && info.directory);
+	TOOL_ASSERT(PathInfoGet("tooltest_io/kept", &info) && !info.link && info.directory);
+
+	DirectoryIterator iterator;
+	TOOL_ASSERT(DirectoryOpen(&iterator, "tooltest_io/tree/a"));
+	u32 seen = 0;
+	while (DirectoryNext(&iterator))
+	{
+		b8 link = strcmp(iterator.name, "link") == 0;
+		TOOL_ASSERT(iterator.info.link == link && iterator.info.directory);
+		seen += link ? 1 : 0;
+	}
+	DirectoryClose(&iterator);
+	TOOL_ASSERT(seen == 1);
+
+	TOOL_ASSERT(DirectoryDeleteTree("tooltest_io/tree/"), "%s", ErrorMessage());
+	TOOL_ASSERT(!PathInfoGet("tooltest_io/tree", &info));
+	TOOL_ASSERT(FileExists("tooltest_io/kept/inner/file.txt"));
+
+	// A link given itself goes alone too
+	LinkMake("tooltest_io/alone", "tooltest_io/kept");
+	TOOL_ASSERT(DirectoryDeleteTree("tooltest_io/alone"), "%s", ErrorMessage());
+	TOOL_ASSERT(!PathInfoGet("tooltest_io/alone", &info));
+	TOOL_ASSERT(FileExists("tooltest_io/kept/inner/file.txt"));
+
+	// Nothing there is done already, and a file isn't a directory
+	TOOL_ASSERT(DirectoryDeleteTree("tooltest_io/missing"));
+	TOOL_ASSERT(!DirectoryDeleteTree("tooltest_io/kept/inner/file.txt"));
+	TOOL_ASSERT(FileExists("tooltest_io/kept/inner/file.txt"));
+}
+
 // Past Windows' classic limit of 260 characters, relative and with '..' in it.
 static void TestLongPaths()
 {
@@ -363,7 +420,7 @@ static void TestWatch()
 
 void TestIO()
 {
-	DeleteTree(root);
+	TOOL_ASSERT(DirectoryDeleteTree(root), "%s", ErrorMessage());
 	TOOL_ASSERT(!DirectoryExists(root));
 
 	// Missing parents get created, and creating what exists succeeds.
@@ -377,8 +434,9 @@ void TestIO()
 	TestLongPaths();
 	TestHeld();
 	TestWatch();
+	TestDeleteTree();
 
-	DeleteTree(root);
+	TOOL_ASSERT(DirectoryDeleteTree(root), "%s", ErrorMessage());
 	TOOL_ASSERT(!DirectoryExists(root));
 	printf("IO: passed\n");
 }

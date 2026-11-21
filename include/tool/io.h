@@ -57,11 +57,13 @@ namespace Tool
 		OpenFlagsShareWrite = 1 << 3, // Lets others open the file to write while it's open. Only Windows locks files
 	};
 
+	// A link's info describes what it points at on Unix, and the link itself on Windows, with a size of 0.
 	struct PathInfo
 	{
 		u64 size;                 // Bytes. 0 for directories
 		SystemTimepoint modified; // Last write, UTC
-		b8 directory;
+		b8 directory;             // A directory, or a link to one
+		b8 link;                  // A symbolic link, or on Windows a junction too
 	};
 
 	// Lists a directory's entries, one per DirectoryNext, without '.' and '..', in no particular order.
@@ -136,6 +138,12 @@ namespace Tool
 
 	b8 DirectoryCreate(const c8* path, u32 timeout = fileRetryTimeout); // Creates missing parents too. True if it already exists
 	b8 DirectoryDelete(const c8* path, u32 timeout = fileRetryTimeout); // Empty directories only
+
+	// Deletes a directory and everything in it, as much as it can: what fails stays, and the rest goes. A link, inside
+	// or at 'path', is deleted itself, never what it points at. True once nothing is at 'path', as when nothing was;
+	// otherwise false, with the last failure's reason recorded. A file at 'path' fails and stays. 'timeout' is for
+	// each path it deletes.
+	b8 DirectoryDeleteTree(const c8* path, u32 timeout = fileRetryTimeout);
 
 	// The directory holding the running executable, without a trailing '/'. "/" on the web.
 	b8 PathExecutableDirectory(c8* outPath, u32 capacity);
