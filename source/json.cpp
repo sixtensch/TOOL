@@ -1,5 +1,6 @@
 #include "json.h"
 #include "error.h"
+#include "format.h"
 
 #include <string.h>
 
@@ -387,7 +388,9 @@ namespace Tool
 		return nullptr;
 	}
 
-	s8 JsonEscape(s8 text, MemoryAllocator allocator)
+	//- Escaping
+
+	static u64 JsonEscapedSize(s8 text)
 	{
 		u64 size = 0;
 		for (u64 i = 0; i < text.size; i++)
@@ -400,14 +403,14 @@ namespace Tool
 			else
 				size += 1;
 		}
+		return size;
+	}
 
-		s8 escaped = JsonTextAllocate(size, allocator);
-		if (escaped.str == nullptr)
-			return escaped;
-
+	// Writes JsonEscapedSize(text) bytes to 'out'
+	static void JsonEscapeInto(c8* out, s8 text)
+	{
 		static const c8 hex[] = "0123456789abcdef";
 
-		c8* out = escaped.str;
 		for (u64 i = 0; i < text.size; i++)
 		{
 			u8 c = (u8)text.str[i];
@@ -448,7 +451,155 @@ namespace Tool
 				break;
 			}
 		}
+	}
 
+	s8 JsonEscape(s8 text, MemoryAllocator allocator)
+	{
+		s8 escaped = JsonTextAllocate(JsonEscapedSize(text), allocator);
+		if (escaped.str != nullptr)
+			JsonEscapeInto(escaped.str, text);
 		return escaped;
+	}
+
+
+
+	//- Writing
+
+	static void JsonWriterAdd(JsonWriter* writer, s8 text)
+	{
+		StringBuilderAdd(writer->text, text);
+	}
+
+	static void JsonWriterString(JsonWriter* writer, s8 text)
+	{
+		u64 size = JsonEscapedSize(text);
+		StringBuilder* builder = writer->text;
+		if (!StringBuilderReserve(builder, size + 2))
+			return;
+
+		builder->str[builder->size++] = '"';
+		JsonEscapeInto(builder->str + builder->size, text);
+		builder->size += size;
+		builder->str[builder->size++] = '"';
+		builder->str[builder->size] = 0;
+	}
+
+	// The comma before a value, and its key within an object
+	static void JsonWriterKey(JsonWriter* writer, s8 key)
+	{
+		u32 level = writer->depth;
+		TOOL_ASSERT(level == 0 || writer->object[level] == (key.str != nullptr), "JSON values take keys in objects, and only there");
+		TOOL_ASSERT(level > 0 || !writer->filled[0], "JSON holds one value at the top");
+
+		if (writer->filled[level])
+			JsonWriterAdd(writer, S8(","));
+		writer->filled[level] = true;
+
+		if (key.str != nullptr)
+		{
+			JsonWriterString(writer, key);
+			JsonWriterAdd(writer, S8(":"));
+		}
+	}
+
+	static void JsonWriterOpen(JsonWriter* writer, s8 key, b8 object)
+	{
+		JsonWriterKey(writer, key);
+		JsonWriterAdd(writer, object ? S8("{") : S8("["));
+
+		TOOL_ASSERT(writer->depth + 1 < TOOL_JSON_DEPTH_MAX, "JSON nests deeper than %u", (u32)TOOL_JSON_DEPTH_MAX);
+		writer->depth++;
+		writer->object[writer->depth] = object;
+		writer->filled[writer->depth] = false;
+	}
+
+	static void JsonWriterClose(JsonWriter* writer, b8 object)
+	{
+		TOOL_ASSERT(writer->depth > 0 && writer->object[writer->depth] == object, "JSON closes what it didn't open");
+		writer->depth--;
+		JsonWriterAdd(writer, object ? S8("}") : S8("]"));
+	}
+
+	void JsonWriterInit(JsonWriter* writer, StringBuilder* text)
+	{
+		*writer = {};
+		writer->text = text;
+	}
+
+	void JsonWriteObjectBegin(JsonWriter* writer, s8 key)
+	{
+		JsonWriterOpen(writer, key, true);
+	}
+
+	void JsonWriteObjectEnd(JsonWriter* writer)
+	{
+		JsonWriterClose(writer, true);
+	}
+
+	void JsonWriteArrayBegin(JsonWriter* writer, s8 key)
+	{
+		JsonWriterOpen(writer, key, false);
+	}
+
+	void JsonWriteArrayEnd(JsonWriter* writer)
+	{
+		JsonWriterClose(writer, false);
+	}
+
+	void JsonWriteNull(JsonWriter* writer, s8 key)
+	{
+		JsonWriterKey(writer, key);
+		JsonWriterAdd(writer, S8("null"));
+	}
+
+	void JsonWriteBool(JsonWriter* writer, s8 key, b8 value)
+	{
+		JsonWriterKey(writer, key);
+		JsonWriterAdd(writer, value ? S8("true") : S8("false"));
+	}
+
+	void JsonWriteI64(JsonWriter* writer, s8 key, i64 value)
+	{
+		JsonWriterKey(writer, key);
+		StringBuilderFormat(writer->text, "{}", value);
+	}
+
+	void JsonWriteU64(JsonWriter* writer, s8 key, u64 value)
+	{
+		JsonWriterKey(writer, key);
+		StringBuilderFormat(writer->text, "{}", value);
+	}
+
+	void JsonWriteF64(JsonWriter* writer, s8 key, f64 value)
+	{
+		JsonWriterKey(writer, key);
+		if (value - value != 0.0) // Infinite or NaN
+			JsonWriterAdd(writer, S8("null"));
+		else
+			StringBuilderFormat(writer->text, "{}", value);
+	}
+
+	void JsonWriteF32(JsonWriter* writer, s8 key, f32 value)
+	{
+		JsonWriterKey(writer, key);
+		if (value - value != 0.0f)
+			JsonWriterAdd(writer, S8("null"));
+		else
+			StringBuilderFormat(writer->text, "{}", value);
+	}
+
+	void JsonWriteText(JsonWriter* writer, s8 key, s8 value)
+	{
+		JsonWriterKey(writer, key);
+		if (value.str == nullptr)
+			JsonWriterAdd(writer, S8("null"));
+		else
+			JsonWriterString(writer, value);
+	}
+
+	void JsonWriteRaw(JsonWriter* writer, s8 key, s8 json)
+	{
+		JsonWriterKey(writer, key);
+		JsonWriterAdd(writer, json);
 	}
 }

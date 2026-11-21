@@ -57,26 +57,31 @@ namespace Tool
 	typedef String8 s8;
 	typedef String16 s16;
 
-	enum StringType
-	{
-		StringTypeNone = 0, // Uninitialized
-		StringTypeUTF8,     // Built as c8
-		StringTypeUTF16,    // Built as c16
-	};
-
-	// Fixed-capacity string assembly. The whole buffer is allocated at init and never grows. The contents are always
-	// terminated.
+	// Text assembled piece by piece into one buffer from an allocator, which grows as it fills: each growth takes a
+	// block twice the size and gives the old one back. The contents are always terminated once anything was added,
+	// so 'str' also works as a C string. An add that can't grow the buffer sets 'failed', records why, and is dropped
+	// with every add after it, so the text never has a gap: check 'failed' once at the end.
+	//
+	// StringBuilder builder = {};
+	// StringBuilderInit(&builder, Allocator(&arena));
+	// StringBuilderAdd(&builder, "Hello, ");
+	// StringBuilderAdd(&builder, name);
+	// Use(StringBuilderString(&builder));
+	//
+	// On the stack, over a FixedArena (memory.h), it can't grow, so it takes all the arena's room at once:
+	//
+	// c8 buffer[256];
+	// FixedArena fixed = {};
+	// FixedArenaInit(&fixed, buffer, sizeof(buffer));
+	// StringBuilderInit(&builder, Allocator(&fixed), FixedArenaRoom(&fixed));
 	struct StringBuilder
 	{
-		StringType type;
+		MemoryAllocator allocator;
+		c8* str;      // The contents, terminated. Null until the first add
 		u64 size;     // Of the contents, in bytes
 		u64 capacity; // Of the buffer, in bytes, terminator included
-
-		union
-		{
-			c8* str8;
-			c16* str16;
-		};
+		u64 first;    // Bytes the first buffer takes
+		b8 failed;    // An add couldn't grow the buffer, and it and every add after it were dropped
 	};
 
 
@@ -167,19 +172,24 @@ namespace Tool
 	u64 CStr16Copy(c16* destination, const c16* source, u64 capacity);
 	u64 CStr8FormatPrintf(c8* destination, u64 capacity, const c8* format, ...) TOOL_PRINTF_FORMAT(3, 4); // printf's rules
 
+	// Null reads as empty, here and in CStr8Find
+	b8 CStr8Equal(const c8* a, const c8* b);
+	const c8* CStr8Find(const c8* string, const c8* needle); // The first match, or null. An empty needle matches at the start
+
 	//~ String builder
+	// tool/format.h adds StringBuilderFormat.
 
-	// Allocates 'capacity' bytes up front, terminator included. Returns false on failure.
-	b8 StringBuilderInit(StringBuilder* builder, u64 capacity, StringType type = StringTypeUTF8);
-	void StringBuilderReset(StringBuilder* builder);
-	void StringBuilderDestroy(StringBuilder* builder);
+	// Takes nothing yet: the first add allocates 'first' bytes, or what it needs if that's more. 0 for a small start.
+	void StringBuilderInit(StringBuilder* builder, MemoryAllocator allocator, u64 first = 0);
+	void StringBuilderDeInit(StringBuilder* builder); // Gives the buffer back
+	void StringBuilderReset(StringBuilder* builder);  // Empty again, keeping the buffer, and no longer failed
 
-	// Appends, converting to the builder's type. Returns false, leaving the contents unchanged, if the result
-	// wouldn't fit.
+	// False once the builder has failed, in this call or an earlier one
 	b8 StringBuilderAdd(StringBuilder* builder, s8 string);
-	b8 StringBuilderAdd(StringBuilder* builder, s16 string);
 	b8 StringBuilderAdd(StringBuilder* builder, const c8* cstr);
-	b8 StringBuilderAdd(StringBuilder* builder, const c16* cstr);
+	b8 StringBuilderReserve(StringBuilder* builder, u64 size); // Room for 'size' more bytes and a terminator without growing again
+
+	inline s8 StringBuilderString(const StringBuilder* builder); // The contents, "" before the first add
 } //namespace Tool
 
 
@@ -235,6 +245,13 @@ namespace Tool
 				size++;
 
 		return { (c8*)cstr, size };
+	}
+
+	//~ String builder
+
+	inline s8 StringBuilderString(const StringBuilder* builder)
+	{
+		return builder->str != nullptr ? s8 { builder->str, builder->size } : S8("");
 	}
 } //namespace Tool
 

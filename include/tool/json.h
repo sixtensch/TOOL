@@ -24,12 +24,25 @@
 // }
 //
 // ArenaDeInit(&arena);
+//
+// Writes compact JSON into a string builder (text.h), placing commas, and keys within objects, itself. A value's key
+// is null ({}) in an array and at the top; a misplaced key, an end without its begin, or a second value at the top
+// asserts. Strings are escaped; numbers that JSON can't hold (NaN, infinities) are written as null.
+//
+// JsonWriter writer = {};
+// JsonWriterInit(&writer, &builder);
+// JsonWriteObjectBegin(&writer, {});
+// JsonWriteText(&writer, S8("name"), name);
+// JsonWriteArrayBegin(&writer, S8("sizes"));
+// JsonWriteU64(&writer, {}, 3);
+// JsonWriteArrayEnd(&writer);
+// JsonWriteObjectEnd(&writer);
 
 
 
 //~ Definitions
 
-// Deepest nesting JsonParse takes
+// Deepest nesting JsonParse takes, and JsonWriter writes
 #define TOOL_JSON_DEPTH_MAX 128
 
 
@@ -61,6 +74,16 @@ namespace Tool
 		u64 count;        // Children of an array or object
 	};
 
+	struct JsonWriter
+	{
+		StringBuilder* text;
+
+		// Per open object or array, the top at 0: whether it's an object, and whether it holds a value yet
+		b8 object[TOOL_JSON_DEPTH_MAX];
+		b8 filled[TOOL_JSON_DEPTH_MAX];
+		u32 depth;
+	};
+
 
 
 	//- Functions
@@ -73,6 +96,24 @@ namespace Tool
 
 	// 'text' as the inside of a JSON string, without its quotes. UTF-8 passes through.
 	s8 JsonEscape(s8 text, MemoryAllocator allocator);
+
+	//~ Writing
+
+	void JsonWriterInit(JsonWriter* writer, StringBuilder* text); // Writes after what 'text' holds
+
+	void JsonWriteObjectBegin(JsonWriter* writer, s8 key);
+	void JsonWriteObjectEnd(JsonWriter* writer);
+	void JsonWriteArrayBegin(JsonWriter* writer, s8 key);
+	void JsonWriteArrayEnd(JsonWriter* writer);
+
+	void JsonWriteNull(JsonWriter* writer, s8 key);
+	void JsonWriteBool(JsonWriter* writer, s8 key, b8 value);
+	void JsonWriteI64(JsonWriter* writer, s8 key, i64 value);
+	void JsonWriteU64(JsonWriter* writer, s8 key, u64 value); // Readers that hold numbers as f64 keep 53 bits of it
+	void JsonWriteF64(JsonWriter* writer, s8 key, f64 value); // The shortest text that reads back the same
+	void JsonWriteF32(JsonWriter* writer, s8 key, f32 value); // The shortest text that reads back the same f32
+	void JsonWriteText(JsonWriter* writer, s8 key, s8 value); // A string, or null for a null 'value.str'
+	void JsonWriteRaw(JsonWriter* writer, s8 key, s8 json);   // Text that is JSON already, as one value
 }
 
 #endif //_TOOL_JSON_H

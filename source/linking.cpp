@@ -23,41 +23,41 @@ namespace Tool
     
 #if TOOL_WINDOWS
     
+    // 'prefix', the name and ".dll", loaded by its UTF-16 path
+    static Module ModuleLoadWide(const c8* prefix, const c8* filename)
+    {
+        StringBuilder builder = {};
+        StringBuilderInit(&builder, Allocator());
+        StringBuilderAdd(&builder, prefix);
+        StringBuilderAdd(&builder, filename);
+        StringBuilderAdd(&builder, ".dll");
+
+        s16 wide = S16FromS8(StringBuilderString(&builder), Allocator());
+        StringBuilderDeInit(&builder);
+
+        Module module = wide.str != nullptr ? LoadLibraryW((wchar_t*)wide.str) : nullptr;
+        DWORD error = GetLastError();
+        AllocatorDealloc(Allocator(), wide.str);
+        SetLastError(error);
+        return module;
+    }
+
     Module ModuleLoad(const c8* filename, bool lazy)
     {
-        // Convert the string to Windows-proper wide character UTF16. UTF-8 never has fewer code units than UTF-16.
-        StringBuilder builder;
-        StringBuilderInit(&builder, (CStr8Size(filename) + sizeof("lib.dll")) * sizeof(c16), StringTypeUTF16);
-        StringBuilderAdd(&builder, filename);
-        StringBuilderAdd(&builder, UTF16(".dll"));
-        
-        //printf("Trying to open %ls\n", (wchar_t*)builder.str16);
-        Module module = LoadLibraryW((wchar_t*)builder.str16);
-        
+        Module module = ModuleLoadWide("", filename);
         if (module != nullptr)
-        {
-            StringBuilderDestroy(&builder);
             return module;
-        }
-        
+
         // A file that exists but fails to load (e.g. a bad image) is the error worth reporting
         DWORD error = GetLastError();
-        
-        StringBuilderReset(&builder);
-        StringBuilderAdd(&builder, UTF16("lib"));
-        StringBuilderAdd(&builder, filename);
-        StringBuilderAdd(&builder, UTF16(".dll"));
-        
-        //printf("Trying to open %ls\n", (wchar_t*)builder.str16);
-        module = LoadLibraryW((wchar_t*)builder.str16);
-        
+
+        module = ModuleLoadWide("lib", filename);
+
         if (module == nullptr && error == ERROR_MOD_NOT_FOUND)
         {
             error = GetLastError();
         }
-        
-        StringBuilderDestroy(&builder);
-        
+
         if (module != nullptr)
         {
             return module;
@@ -93,8 +93,8 @@ namespace Tool
     
     Module ModuleLoad(const c8* filename, bool lazy)
     {
-        StringBuilder builder;
-        StringBuilderInit(&builder, CStr8Size(filename) + sizeof("./lib.so"), StringTypeUTF8);
+        StringBuilder builder = {};
+        StringBuilderInit(&builder, Allocator(), CStr8Size(filename) + sizeof("./lib.so"));
 
         // An absolute path is the file itself, so it takes neither prefix
         if (filename[0] != '/')
@@ -103,12 +103,12 @@ namespace Tool
             StringBuilderAdd(&builder, filename);
             StringBuilderAdd(&builder, ".so");
 
-            //printf("Trying to open %s\n", builder.str8);
-            Module prefixed = dlopen(builder.str8, (lazy ? RTLD_LAZY : RTLD_NOW) | RTLD_LOCAL);
+            //printf("Trying to open %s\n", builder.str);
+            Module prefixed = dlopen(builder.str, (lazy ? RTLD_LAZY : RTLD_NOW) | RTLD_LOCAL);
 
             if (prefixed != nullptr)
             {
-                StringBuilderDestroy(&builder);
+                StringBuilderDeInit(&builder);
                 return prefixed;
             }
 
@@ -119,10 +119,10 @@ namespace Tool
         StringBuilderAdd(&builder, filename);
         StringBuilderAdd(&builder, ".so");
 
-        //printf("Trying to open %s\n", builder.str8);
-        Module module = dlopen(builder.str8, (lazy ? RTLD_LAZY : RTLD_NOW) | RTLD_LOCAL);
+        //printf("Trying to open %s\n", builder.str);
+        Module module = dlopen(builder.str, (lazy ? RTLD_LAZY : RTLD_NOW) | RTLD_LOCAL);
 
-        StringBuilderDestroy(&builder);
+        StringBuilderDeInit(&builder);
         
         if (module != nullptr)
         {

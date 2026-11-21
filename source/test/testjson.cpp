@@ -94,6 +94,50 @@ static void TestJsonRefused(MemoryAllocator allocator)
 	ErrorClear();
 }
 
+static void TestJsonWriting(MemoryAllocator allocator)
+{
+	StringBuilder text = {};
+	StringBuilderInit(&text, allocator);
+	JsonWriter writer = {};
+	JsonWriterInit(&writer, &text);
+	volatile f64 zero = 0.0;
+
+	JsonWriteObjectBegin(&writer, {});
+	JsonWriteText(&writer, S8("name"), S8("say \"hi\"\n\x01"));
+	JsonWriteText(&writer, S8("none"), {});
+	JsonWriteBool(&writer, S8("on"), true);
+	JsonWriteI64(&writer, S8("down"), -3);
+	JsonWriteU64(&writer, S8("big"), 18446744073709551615ull);
+	JsonWriteF64(&writer, S8("half"), 0.5);
+	JsonWriteF32(&writer, S8("tenth"), 0.1f);
+	JsonWriteF64(&writer, S8("nan"), 0.0 / zero);
+	JsonWriteArrayBegin(&writer, S8("list"));
+	JsonWriteU64(&writer, {}, 1);
+	JsonWriteObjectBegin(&writer, {});
+	JsonWriteObjectEnd(&writer);
+	JsonWriteArrayBegin(&writer, {});
+	JsonWriteArrayEnd(&writer);
+	JsonWriteNull(&writer, {});
+	JsonWriteRaw(&writer, {}, S8("{\"a\":[]}"));
+	JsonWriteArrayEnd(&writer);
+	JsonWriteObjectEnd(&writer);
+
+	const c8* expected = "{\"name\":\"say \\\"hi\\\"\\n\\u0001\",\"none\":null,\"on\":true,\"down\":-3,\"big\":18446744073709551615,"
+		"\"half\":0.5,\"tenth\":0.1,\"nan\":null,\"list\":[1,{},[],null,{\"a\":[]}]}";
+	TOOL_ASSERT(!text.failed && S8Equal(StringBuilderString(&text), S8(expected)), "%s", text.str);
+
+	// What it writes reads back
+	const JsonValue* root = JsonParse(StringBuilderString(&text), allocator);
+	TOOL_ASSERT(root != nullptr && S8Equal(JsonFind(root, S8("name"))->text, S8("say \"hi\"\n\x01")));
+	TOOL_ASSERT(JsonFind(root, S8("list"))->count == 5);
+
+	// A lone value at the top
+	StringBuilderReset(&text);
+	JsonWriterInit(&writer, &text);
+	JsonWriteText(&writer, {}, S8("alone"));
+	TOOL_ASSERT(S8Equal(StringBuilderString(&text), S8("\"alone\"")));
+}
+
 void TestJson()
 {
 	Arena arena = {};
@@ -103,6 +147,7 @@ void TestJson()
 	TestJsonValues(allocator);
 	TestJsonStrings(allocator);
 	TestJsonRefused(allocator);
+	TestJsonWriting(allocator);
 
 	ArenaDeInit(&arena);
 

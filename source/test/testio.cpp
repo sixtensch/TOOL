@@ -135,6 +135,15 @@ static void TestPaths()
 	TOOL_ASSERT(length == 1 || executable[length - 1] != '/');
 	TOOL_ASSERT(!PathExecutableDirectory(executable, 2));
 
+	// The user's data directory is absolute, with '/' separators and no trailing one.
+	c8 userData[4096];
+	TOOL_ASSERT(PathUserData(userData, sizeof(userData)));
+	u64 userLength = strlen(userData);
+	TOOL_ASSERT(userLength > 1 && strchr(userData, '\\') == nullptr && userData[userLength - 1] != '/');
+	TOOL_ASSERT(userData[0] == '/' || userData[1] == ':');
+	TOOL_ASSERT(!PathUserData(userData, 2));
+	ErrorClear();
+
 	// Absolute paths come from the text alone: relative ones join the working directory, "." and ".." go, and so
 	// does a trailing '/' but a root's.
 	c8 here[4096];

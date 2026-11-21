@@ -618,6 +618,33 @@ namespace Tool
 		return FormatRenderFrom(writer, format, args, count, nullptr);
 	}
 
+	b8 StringBuilderFormatArgs(StringBuilder* builder, s8 format, const FormatArg* args, u32 count)
+	{
+		// Into the room there is, then again once grown if that wasn't enough
+		if (!StringBuilderReserve(builder, 0))
+			return false;
+
+		FormatWriter writer = { builder->str + builder->size, builder->capacity - builder->size - 1, 0 };
+		FormatError error = FormatRenderFrom(&writer, format, args, count, nullptr);
+		if (error != FormatErrorNone)
+			FormatFail(error, format);
+
+		if (writer.size > writer.capacity)
+		{
+			if (!StringBuilderReserve(builder, writer.size))
+			{
+				builder->str[builder->size] = 0;
+				return false;
+			}
+			writer = { builder->str + builder->size, writer.size, 0 };
+			FormatRenderFrom(&writer, format, args, count, nullptr);
+		}
+
+		builder->size += writer.size;
+		builder->str[builder->size] = 0;
+		return true;
+	}
+
 
 
 	//- Captures

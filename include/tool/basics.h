@@ -292,7 +292,11 @@ namespace Tool
     
     void Copy(void* destination, const void* source, u64 size);
     void Copy(void* destination, const void* source, u64 count, u64 size);
-    
+    void Fill(void* destination, u8 value, u64 size);
+    void Zero(void* destination, u64 size);
+    void Zero(void* destination, u64 count, u64 size);
+    b8 MemoryEqual(const void* a, const void* b, u64 size); // Bytewise
+
 }
 
 

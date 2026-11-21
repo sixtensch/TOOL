@@ -348,9 +348,31 @@ static void TestSpeed()
 
 
 
+static void TestBuilderFormat()
+{
+	StringBuilder builder = {};
+	StringBuilderInit(&builder, Allocator(), 8);
+	TOOL_ASSERT(StringBuilderFormat(&builder, "{}-{:.1f}", 42, 1.3) && S8Equal(StringBuilderString(&builder), S8("42-1.3")));
+
+	// Past the room there is, so it grows and renders again
+	TOOL_ASSERT(StringBuilderFormat(&builder, " {:>20}|", "right"));
+	TOOL_ASSERT(builder.size == 6 + 22 && S8EndsWith(StringBuilderString(&builder), S8("               right|")) && builder.str[builder.size] == 0);
+	StringBuilderDeInit(&builder);
+
+	// Over a fixed buffer, a format that doesn't fit fails and leaves what was there
+	c8 buffer[32];
+	FixedArena fixed = {};
+	FixedArenaInit(&fixed, buffer, sizeof(buffer));
+	StringBuilderInit(&builder, Allocator(&fixed), FixedArenaRoom(&fixed));
+	TOOL_ASSERT(StringBuilderFormat(&builder, "{}", "ok"));
+	TOOL_ASSERT(!StringBuilderFormat(&builder, "{:>40}", 1) && builder.failed && S8Equal(StringBuilderString(&builder), S8("ok")));
+	ErrorClear();
+}
+
 void TestFormat()
 {
 	TestTool();
+	TestBuilderFormat();
 	TestCaptures();
 	TestAgainstStd();
 	printf("Format: %u mismatches with std::format\n", formatFailures);

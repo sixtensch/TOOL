@@ -279,27 +279,92 @@ static void TestCStrings()
 	for (u32 i = 0; i < 10; i++)
 		at += CStr8FormatPrintf(line + at, sizeof(line) - at, "[%u]", i);
 	TOOL_ASSERT(at < sizeof(line) && strcmp(line, "[0][1][2][3][4]") == 0);
+
+	TOOL_ASSERT(CStr8Equal("abc", "abc") && !CStr8Equal("abc", "abd") && !CStr8Equal("ab", "abc"));
+	TOOL_ASSERT(CStr8Equal(nullptr, "") && CStr8Equal(nullptr, nullptr) && !CStr8Equal(nullptr, "a"));
+
+	const c8* haystack = "one two two";
+	TOOL_ASSERT(CStr8Find(haystack, "two") == haystack + 4 && CStr8Find(haystack, "three") == nullptr);
+	TOOL_ASSERT(CStr8Find(haystack, "") == haystack && CStr8Find(nullptr, "a") == nullptr);
 }
 
 static void TestBuilder()
 {
-	StringBuilder builder;
-	TOOL_ASSERT(StringBuilderInit(&builder, 32, StringTypeUTF16));
-	const c16 eAcute[] = { 0xE9, 0 };
-	TOOL_ASSERT(StringBuilderAdd(&builder, S8("ab")) && StringBuilderAdd(&builder, eAcute) &&StringBuilderAdd(&builder, "\xF0\x9F\x98\x80"));
-	c16 expected[] = { 'a', 'b', 0xE9, 0xD83D, 0xDE00, 0 };
-	TOOL_ASSERT(builder.size == 10 && memcmp(builder.str16, expected, sizeof(expected)) == 0, "size %llu, units %04x %04x %04x %04x %04x",
-		(unsigned long long)builder.size, builder.str16[0], builder.str16[1], builder.str16[2], builder.str16[3], builder.str16[4]);
-	StringBuilderDestroy(&builder);
+	StringBuilder builder = {};
+	StringBuilderInit(&builder, Allocator(), 4);
+	TOOL_ASSERT(builder.str == nullptr && Is(StringBuilderString(&builder), ""));
 
-	TOOL_ASSERT(StringBuilderInit(&builder, 8, StringTypeUTF8));
-	c16 accent[] = { 0xE9 };
-	TOOL_ASSERT(StringBuilderAdd(&builder, s16 { accent, 1 }) && StringBuilderAdd(&builder, "xyz"));
-	TOOL_ASSERT(strcmp(builder.str8, "\xC3\xA9xyz") == 0);
-	TOOL_ASSERT(!StringBuilderAdd(&builder, "abc") && strcmp(builder.str8, "\xC3\xA9xyz") == 0); // Leaves it unchanged
+	// Grows past its first buffer, keeping everything
+	for (u32 i = 0; i < 100; i++)
+		TOOL_ASSERT(StringBuilderAdd(&builder, i % 2 == 0 ? "ab" : "c"));
+	TOOL_ASSERT(builder.size == 150 && builder.str[150] == 0 && builder.capacity >= 151 && !builder.failed);
+	TOOL_ASSERT(memcmp(builder.str, "abcabc", 6) == 0 && memcmp(builder.str + 144, "abcabc", 6) == 0);
+
 	StringBuilderReset(&builder);
-	TOOL_ASSERT(builder.size == 0 && builder.str8[0] == 0);
-	StringBuilderDestroy(&builder);
+	TOOL_ASSERT(builder.size == 0 && builder.str[0] == 0 && StringBuilderAdd(&builder, S8("\xC3\xA9")) && Is(StringBuilderString(&builder), "\xC3\xA9"));
+	StringBuilderDeInit(&builder);
+	TOOL_ASSERT(builder.str == nullptr && builder.capacity == 0);
+
+	// Over an arena, whose blocks it leaves behind as it grows
+	Arena arena = {};
+	ArenaInit(&arena, Allocator(), 1024);
+	StringBuilderInit(&builder, Allocator(&arena));
+	for (u32 i = 0; i < 1000; i++)
+		StringBuilderAdd(&builder, "0123456789");
+	TOOL_ASSERT(builder.size == 10000 && !builder.failed && memcmp(builder.str + 9990, "0123456789", 10) == 0);
+	ArenaDeInit(&arena);
+
+	// Over a fixed buffer, given all its room: whatever doesn't fit fails, and the text never has a gap
+	c8 buffer[64];
+	FixedArena fixed = {};
+	FixedArenaInit(&fixed, buffer, sizeof(buffer));
+	u64 room = FixedArenaRoom(&fixed);
+	TOOL_ASSERT(room > 32 && room <= sizeof(buffer));
+	StringBuilderInit(&builder, Allocator(&fixed), room);
+	TOOL_ASSERT(StringBuilderAdd(&builder, "fits") && builder.capacity == room);
+	u64 left = room - builder.size - 1;
+	c8 filler[64];
+	memset(filler, 'x', sizeof(filler));
+	TOOL_ASSERT(StringBuilderAdd(&builder, s8 { filler, left }) && builder.size == room - 1);
+	TOOL_ASSERT(!StringBuilderAdd(&builder, "y") && builder.failed && builder.size == room - 1);
+	TOOL_ASSERT(!StringBuilderAdd(&builder, "") && builder.size == room - 1); // Every add after fails too
+	ErrorClear();
+
+	StringBuilderReset(&builder);
+	TOOL_ASSERT(!builder.failed && StringBuilderAdd(&builder, "again") && Is(StringBuilderString(&builder), "again"));
+}
+
+static void TestFixedArena()
+{
+	alignas(16) u8 buffer[100];
+	FixedArena fixed = {};
+	FixedArenaInit(&fixed, buffer, sizeof(buffer));
+	TOOL_ASSERT(FixedArenaRoom(&fixed) == 100);
+
+	u8* first = (u8*)FixedArenaAlloc(&fixed, 3);
+	u8* second = (u8*)AllocatorAlloc(Allocator(&fixed), 8);
+	TOOL_ASSERT(first == buffer && second == buffer + 16 && fixed.used == 24);
+	TOOL_ASSERT(FixedArenaRoom(&fixed) == 100 - 32);
+	TOOL_ASSERT(FixedArenaAlloc(&fixed, 69) == nullptr && FixedArenaAlloc(&fixed, 68) == buffer + 32 && FixedArenaRoom(&fixed) == 0);
+	TOOL_ASSERT(FixedArenaAlloc(&fixed, 1) == nullptr);
+
+	FixedArenaReset(&fixed);
+	TOOL_ASSERT(FixedArenaAlloc(&fixed, 100) == buffer && FixedArenaAlloc(&fixed, 0) == nullptr);
+}
+
+static void TestMemory()
+{
+	u8 bytes[8];
+	Fill(bytes, 0xAB, sizeof(bytes));
+	TOOL_ASSERT(bytes[0] == 0xAB && bytes[7] == 0xAB);
+	Zero(bytes + 2, 2, 2);
+	TOOL_ASSERT(bytes[1] == 0xAB && bytes[2] == 0 && bytes[5] == 0 && bytes[6] == 0xAB);
+
+	u8 same[8];
+	Copy(same, bytes, sizeof(bytes));
+	TOOL_ASSERT(MemoryEqual(same, bytes, sizeof(bytes)) && MemoryEqual(nullptr, nullptr, 0));
+	same[7] = 0;
+	TOOL_ASSERT(!MemoryEqual(same, bytes, sizeof(bytes)) && MemoryEqual(same, bytes, 7));
 }
 
 
@@ -316,5 +381,7 @@ void TestText()
 	TestUTF16();
 	TestCStrings();
 	TestBuilder();
+	TestFixedArena();
+	TestMemory();
 	printf("Text: passed\n");
 }

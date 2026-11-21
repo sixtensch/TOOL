@@ -1004,6 +1004,46 @@ namespace Tool
 
 
 
+    //- Fixed arena
+
+    // Padding that brings the next allocation to TOOL_ARENA_ALIGNMENT
+    static u64 FixedArenaPadding(const FixedArena* arena)
+    {
+        u64 address = (u64)(arena->start + arena->used);
+        return (TOOL_ARENA_ALIGNMENT - (address & (TOOL_ARENA_ALIGNMENT - 1))) & (TOOL_ARENA_ALIGNMENT - 1);
+    }
+
+    void FixedArenaInit(FixedArena* arena, void* buffer, u64 size)
+    {
+        *arena = {};
+        arena->start = (u8*)buffer;
+        arena->capacity = size;
+    }
+
+    void* FixedArenaAlloc(FixedArena* arena, u64 size)
+    {
+        u64 padding = FixedArenaPadding(arena);
+        if (arena->used + padding > arena->capacity || size > arena->capacity - arena->used - padding)
+            return nullptr;
+
+        void* allocation = arena->start + arena->used + padding;
+        arena->used += padding + size;
+        return allocation;
+    }
+
+    u64 FixedArenaRoom(const FixedArena* arena)
+    {
+        u64 padding = FixedArenaPadding(arena);
+        return arena->used + padding < arena->capacity ? arena->capacity - arena->used - padding : 0;
+    }
+
+    void FixedArenaReset(FixedArena* arena)
+    {
+        arena->used = 0;
+    }
+
+
+
 #if TOOL_VIRTUAL_MEMORY
     
     //- Contiguous arena
@@ -1280,7 +1320,17 @@ namespace Tool
     {
         return { &AllocationTriggerArena, nullptr, (void*)arena };
     }
-    
+
+    static void* AllocationTriggerFixedArena(u64 size, void* data)
+    {
+        return FixedArenaAlloc((FixedArena*)data, size);
+    }
+
+    MemoryAllocator Allocator(FixedArena* arena) // Fixed arena
+    {
+        return { &AllocationTriggerFixedArena, nullptr, (void*)arena };
+    }
+
 #if TOOL_VIRTUAL_MEMORY
     MemoryAllocator Allocator(ContiguousArena* arena) // Contiguous arena
     {

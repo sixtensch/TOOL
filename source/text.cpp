@@ -741,133 +741,90 @@ namespace Tool
 
 
 
+    b8 CStr8Equal(const c8* a, const c8* b)
+    {
+        return strcmp(a != nullptr ? a : "", b != nullptr ? b : "") == 0;
+    }
+
+    const c8* CStr8Find(const c8* string, const c8* needle)
+    {
+        return strstr(string != nullptr ? string : "", needle != nullptr ? needle : "");
+    }
+
+
+
     //- String builder
 
-    // Whether 'addedBytes' more content, plus a terminator of 'terminatorBytes', fits the builder
-    static b8 StringBuilderFits(StringBuilder* builder, u64 addedBytes, u64 terminatorBytes)
+    // The first buffer when none is asked for
+    static const u64 stringBuilderStart = 256;
+
+    void StringBuilderInit(StringBuilder* builder, MemoryAllocator allocator, u64 first)
     {
-        if (builder->size + addedBytes + terminatorBytes > builder->capacity)
-        {
-            return TOOL_FAIL("String does not fit the String Builder. (%llu + %llu bytes, %llu available)",
-                             (unsigned long long)builder->size, (unsigned long long)addedBytes,
-                             (unsigned long long)(builder->capacity - terminatorBytes));
-        }
-
-        return true;
-    }
-
-    static b8 StringBuilderAddUTF8(StringBuilder* builder, const c8* string, u64 size)
-    {
-        switch (builder->type)
-        {
-            case StringTypeUTF8:
-            {
-                if (!StringBuilderFits(builder, size, 1))
-                    return false;
-
-                if (size != 0)
-                    memcpy(builder->str8 + builder->size, string, size);
-                builder->size += size;
-                builder->str8[builder->size] = 0;
-                return true;
-            }
-
-            case StringTypeUTF16:
-            {
-                u64 count = UTF8ToUTF16(string, size, nullptr, 0);
-                if (!StringBuilderFits(builder, count * 2, 2))
-                    return false;
-
-                UTF8ToUTF16(string, size, builder->str16 + builder->size / 2, count);
-                builder->size += count * 2;
-                builder->str16[builder->size / 2] = 0;
-                return true;
-            }
-
-            default:
-                return false;
-        }
-    }
-
-    static b8 StringBuilderAddUTF16(StringBuilder* builder, const c16* string, u64 count)
-    {
-        switch (builder->type)
-        {
-            case StringTypeUTF8:
-            {
-                u64 size = UTF16ToUTF8(string, count, nullptr, 0);
-                if (!StringBuilderFits(builder, size, 1))
-                    return false;
-
-                UTF16ToUTF8(string, count, builder->str8 + builder->size, size);
-                builder->size += size;
-                builder->str8[builder->size] = 0;
-                return true;
-            }
-
-            case StringTypeUTF16:
-            {
-                if (!StringBuilderFits(builder, count * 2, 2))
-                    return false;
-
-                if (count != 0)
-                    memcpy(builder->str16 + builder->size / 2, string, count * 2);
-                builder->size += count * 2;
-                builder->str16[builder->size / 2] = 0;
-                return true;
-            }
-
-            default:
-                return false;
-        }
-    }
-
-    b8 StringBuilderInit(StringBuilder* builder, u64 capacity, StringType type)
-    {
-        // Room for the widest terminator, so an empty builder is always a valid string
-        TOOL_ASSERT(capacity >= 2, "A String Builder needs a capacity of at least 2 bytes. (%llu)", (unsigned long long)capacity);
-
         *builder = {};
-
-        builder->str8 = (c8*)ClassicAlloc(capacity);
-        if (builder->str8 == nullptr)
-            return false;
-
-        builder->type = type;
-        builder->capacity = capacity;
-        builder->str16[0] = 0;
-        return true;
+        builder->allocator = allocator;
+        builder->first = first != 0 ? first : stringBuilderStart;
     }
 
-    void StringBuilderDestroy(StringBuilder* builder)
+    void StringBuilderDeInit(StringBuilder* builder)
     {
-        ClassicDealloc(builder->str8);
+        if (builder->str != nullptr)
+            AllocatorDealloc(builder->allocator, builder->str);
         *builder = {};
     }
 
     void StringBuilderReset(StringBuilder* builder)
     {
         builder->size = 0;
-        builder->str16[0] = 0;
+        builder->failed = false;
+        if (builder->str != nullptr)
+            builder->str[0] = 0;
+    }
+
+    b8 StringBuilderReserve(StringBuilder* builder, u64 size)
+    {
+        if (builder->failed)
+            return false;
+
+        u64 needed = builder->size + size + 1;
+        if (needed <= builder->capacity)
+            return true;
+
+        u64 capacity = builder->capacity == 0 ? builder->first : builder->capacity * 2;
+        if (capacity < needed)
+            capacity = needed;
+
+        c8* grown = (c8*)AllocatorAlloc(builder->allocator, capacity);
+        if (grown == nullptr)
+        {
+            builder->failed = true;
+            return TOOL_FAIL("Could not grow a string builder to %llu bytes.", (unsigned long long)capacity);
+        }
+
+        if (builder->str != nullptr)
+        {
+            memcpy(grown, builder->str, builder->size);
+            AllocatorDealloc(builder->allocator, builder->str);
+        }
+        grown[builder->size] = 0;
+        builder->str = grown;
+        builder->capacity = capacity;
+        return true;
     }
 
     b8 StringBuilderAdd(StringBuilder* builder, s8 string)
     {
-        return StringBuilderAddUTF8(builder, string.str, string.size);
-    }
+        if (!StringBuilderReserve(builder, string.size))
+            return false;
 
-    b8 StringBuilderAdd(StringBuilder* builder, s16 string)
-    {
-        return StringBuilderAddUTF16(builder, string.str, string.size);
+        if (string.size != 0)
+            memcpy(builder->str + builder->size, string.str, string.size);
+        builder->size += string.size;
+        builder->str[builder->size] = 0;
+        return true;
     }
 
     b8 StringBuilderAdd(StringBuilder* builder, const c8* cstr)
     {
-        return StringBuilderAddUTF8(builder, cstr, CStr8Size(cstr));
-    }
-
-    b8 StringBuilderAdd(StringBuilder* builder, const c16* cstr)
-    {
-        return StringBuilderAddUTF16(builder, cstr, CStr16Count(cstr));
+        return StringBuilderAdd(builder, s8 { (c8*)cstr, CStr8Size(cstr) });
     }
 }

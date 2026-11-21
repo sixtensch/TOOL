@@ -11,6 +11,7 @@
 // - Classic and Page functions: the C heap (malloc and free), and whole pages straight from the system.
 // - Arena: a chunked bump allocator, and the general-purpose choice. ArenaPop frees everything allocated since the
 //   matching ArenaPush. Works on every platform.
+// - FixedArena: a bump allocator over a buffer the caller owns, such as one on the stack, that never grows.
 // - MemoryRegion and ContiguousArena: one reserved address range, committed as it grows, so everything stays
 //   contiguous. Only where TOOL_VIRTUAL_MEMORY is defined, which leaves out the web.
 // - MemoryLoop and MagicCircular: memory mapped twice back to back, so a ring buffer's allocations never wrap. Only
@@ -98,6 +99,16 @@ namespace Tool
 		u64 peak;       // Highest 'used' since init
 		u64 owned;      // Bytes held from the source, chunk headers and spares included
 		u32 chunkCount; // Chunks held from the source, spares included
+	};
+
+	//~ Fixed arena
+
+	// Bump allocation within one buffer it doesn't own. An allocation that doesn't fit returns null.
+	struct FixedArena
+	{
+		u8* start;
+		u64 capacity; // Bytes of the buffer
+		u64 used;     // Bytes handed out, alignment padding included
 	};
 
 #if TOOL_VIRTUAL_MEMORY
@@ -281,6 +292,14 @@ namespace Tool
 	// The arena's name, or a placeholder if it has none. Never null.
 	const c8* ArenaName(const Arena* arena);
 
+	//~ Fixed arena
+	// Allocations are aligned to TOOL_ARENA_ALIGNMENT. Nothing is freed one at a time.
+
+	void FixedArenaInit(FixedArena* arena, void* buffer, u64 size);
+	void* FixedArenaAlloc(FixedArena* arena, u64 size);
+	u64 FixedArenaRoom(const FixedArena* arena); // The largest allocation that still fits
+	void FixedArenaReset(FixedArena* arena);     // Empty again
+
 #if TOOL_VIRTUAL_MEMORY
 
 	//~ Contiguous arena
@@ -356,6 +375,7 @@ namespace Tool
 	// Produces an allocator
 	MemoryAllocator Allocator();             // Heap (malloc/free)
 	MemoryAllocator Allocator(Arena* arena); // Arena, with no deallocate
+	MemoryAllocator Allocator(FixedArena* arena); // Fixed arena, with no deallocate
 
 #if TOOL_VIRTUAL_MEMORY
 	MemoryAllocator Allocator(ContiguousArena* arena); // Contiguous arena, with no deallocate

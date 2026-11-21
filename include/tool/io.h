@@ -148,6 +148,11 @@ namespace Tool
 	// The directory holding the running executable, without a trailing '/'. "/" on the web.
 	b8 PathExecutableDirectory(c8* outPath, u32 capacity);
 
+	// The system's directory for what programs keep for the user, each in a folder of its own there, without a
+	// trailing '/': %LOCALAPPDATA% on Windows, elsewhere $XDG_DATA_HOME or else $HOME/.local/share. False if the
+	// system says nothing of where it is.
+	b8 PathUserData(c8* outPath, u32 capacity);
+
 	// 'path' made absolute against the working directory, with '/' separators, "." and ".." taken out and no trailing
 	// '/' but a root's. Worked out from the text alone: the path needn't exist, and links aren't followed.
 	b8 PathAbsolute(const c8* path, c8* outPath, u32 capacity);

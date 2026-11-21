@@ -32,4 +32,24 @@ namespace Tool
     {
         Copy(destination, source, count * size);
     }
+
+    void Fill(void* destination, u8 value, u64 size)
+    {
+        memset(destination, value, size);
+    }
+
+    void Zero(void* destination, u64 size)
+    {
+        memset(destination, 0, size);
+    }
+
+    void Zero(void* destination, u64 count, u64 size)
+    {
+        memset(destination, 0, count * size);
+    }
+
+    b8 MemoryEqual(const void* a, const void* b, u64 size)
+    {
+        return size == 0 || memcmp(a, b, size) == 0;
+    }
 }

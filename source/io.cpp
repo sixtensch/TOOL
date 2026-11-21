@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -528,6 +529,27 @@ namespace Tool
         if (lastSeparator != nullptr)
             *lastSeparator = 0;
 
+        return true;
+    }
+
+    b8 PathUserData(c8* outPath, u32 capacity)
+    {
+        WidePath wide;
+        DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", wide.text, PathCapacity);
+        if (length == 0)
+            return TOOL_FAIL_WINDOWS();
+        if (length >= PathCapacity)
+            return TOOL_FAIL("LOCALAPPDATA is too long a path.");
+
+        if (WideCharToMultiByte(CP_UTF8, 0, wide.text, -1, outPath, (i32)capacity, nullptr, nullptr) == 0)
+            return TOOL_FAIL_WINDOWS();
+
+        u64 size = 0;
+        for (c8* c = outPath; *c != 0; c++, size++)
+            if (*c == '\\')
+                *c = '/';
+        while (size > 3 && outPath[size - 1] == '/')
+            outPath[--size] = 0;
         return true;
     }
 
@@ -1277,6 +1299,30 @@ namespace Tool
 #else
 #error "No executable path for this platform"
 #endif
+    }
+
+    b8 PathUserData(c8* outPath, u32 capacity)
+    {
+        const c8* data = getenv("XDG_DATA_HOME");
+        i32 length = 0;
+        if (data != nullptr && data[0] == '/')
+        {
+            length = snprintf(outPath, capacity, "%s", data);
+        }
+        else
+        {
+            const c8* home = getenv("HOME");
+            if (home == nullptr || home[0] == 0)
+                return TOOL_FAIL("Neither XDG_DATA_HOME nor HOME says where the user's data goes.");
+            length = snprintf(outPath, capacity, "%s/.local/share", home);
+        }
+
+        if (length < 0 || (u32)length >= capacity)
+            return TOOL_FAIL("The buffer is too small for the path.");
+
+        while (length > 1 && outPath[length - 1] == '/')
+            outPath[--length] = 0;
+        return true;
     }
 
     b8 PathAbsolute(const c8* path, c8* outPath, u32 capacity)

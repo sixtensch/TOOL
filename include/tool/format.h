@@ -224,10 +224,14 @@ namespace Tool
 	// always terminates when 'capacity' isn't 0, and returns the bytes written without the terminator.
 	template<typename... A> inline u64 CStr8Format(c8* destination, u64 capacity, FormatStringFor<A...> format, const A&... args);
 
+	// After what a string builder holds (text.h). False once the builder has failed.
+	template<typename... A> inline b8 StringBuilderFormat(StringBuilder* builder, FormatStringFor<A...> format, const A&... args);
+
 	// As above, for format strings made at runtime, which are checked as they render. An invalid format renders up
 	// to the error and records a failure (error.h).
 	s8 S8FormatArgs(MemoryAllocator allocator, s8 format, const FormatArg* args, u32 count);
 	u64 CStr8FormatArgs(c8* destination, u64 capacity, s8 format, const FormatArg* args, u32 count);
+	b8 StringBuilderFormatArgs(StringBuilder* builder, s8 format, const FormatArg* args, u32 count);
 
 	// Into a writer, after whatever it holds. Doesn't terminate or record failures.
 	FormatError FormatRender(FormatWriter* writer, s8 format, const FormatArg* args, u32 count);
@@ -853,6 +857,13 @@ namespace Tool
 	{
 		const FormatArg packed[sizeof...(A) + 1] = { FormatArgMake(args)..., FormatArg{} };
 		return CStr8FormatArgs(destination, capacity, format.string, packed, (u32)sizeof...(A));
+	}
+
+	template<typename... A>
+	inline b8 StringBuilderFormat(StringBuilder* builder, FormatStringFor<A...> format, const A&... args)
+	{
+		const FormatArg packed[sizeof...(A) + 1] = { FormatArgMake(args)..., FormatArg{} };
+		return StringBuilderFormatArgs(builder, format.string, packed, (u32)sizeof...(A));
 	}
 
 	//~ Captures
