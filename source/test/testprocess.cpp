@@ -96,6 +96,61 @@ void TestProcess()
 	TOOL_ASSERT(ProcessWait(&process, &code));
 	TOOL_ASSERT(code != 0);
 	ProcessClose(&process);
+
+	// Killing ends what it started too, whose hold on the output would otherwise keep reading for a minute
+#if TOOL_WINDOWS
+	const c8* parent[] = { "cmd", "/c", "ping -n 60 127.0.0.1 > NUL" };
+#else
+	const c8* parent[] = { "sh", "-c", "sleep 60; echo late" };
+#endif
+	Timepoint killed = TimepointNow();
+	TOOL_ASSERT(ProcessStart(&process, parent, 3));
+	ThreadSleep(200);
+	ProcessKill(&process);
+	u64 read = 0;
+	while (ProcessRead(&process, output, sizeof(output), &read) && read > 0) {}
+	TOOL_ASSERT(ProcessWait(&process, &code));
+	ProcessClose(&process);
+	TOOL_ASSERT(SecondsSince<f64>(killed) < 20.0);
+
+	// Run to its end: what it said, kept as far as it fits
+	u64 size = 0;
+	const c8* hello[] = { shell, shellRun, "echo hello" };
+	TOOL_ASSERT(ProcessRun(hello, 3, nullptr, output, sizeof(output), &size, &code));
+	TOOL_ASSERT(code == 0 && strstr(output, "hello") != nullptr && size == strlen(output));
+
+	const c8* lines[] = { shell, shellRun, many };
+	c8 small[8];
+	TOOL_ASSERT(ProcessRun(lines, 3, nullptr, small, sizeof(small), &size, &code));
+	TOOL_ASSERT(code == 0 && size == sizeof(small) - 1 && small[size] == 0);
+
+	const c8* failing[] = { shell, shellRun, "exit 5" };
+	TOOL_ASSERT(ProcessRun(failing, 3, nullptr, output, sizeof(output), &size, &code));
+	TOOL_ASSERT(code == 5);
+
+	TOOL_ASSERT(!ProcessRun(missing, 1, nullptr, output, sizeof(output), &size, &code));
+
+	// Stopped before it starts, it never does
+	ProcessStop stop = {};
+	TOOL_ASSERT(!ProcessStopped(&stop));
+	ProcessStopNow(&stop);
+	TOOL_ASSERT(ProcessStopped(&stop));
+	TOOL_ASSERT(!ProcessRun(hello, 3, nullptr, output, sizeof(output), &size, &code, &stop));
+	TOOL_ASSERT(size == 0);
+
+	// Stopped from another thread midway, with what it started
+	stop = {};
+	Timepoint stopping = TimepointNow();
+	Thread stopper = ThreadCreate([](void* data)
+	{
+		ThreadSleep(300);
+		ProcessStopNow((ProcessStop*)data);
+	}, &stop);
+	TOOL_ASSERT(stopper != 0);
+	TOOL_ASSERT(!ProcessRun(parent, 3, nullptr, output, sizeof(output), &size, &code, &stop));
+	ThreadJoin(stopper);
+	TOOL_ASSERT(ProcessStopped(&stop));
+	TOOL_ASSERT(SecondsSince<f64>(stopping) < 20.0);
 #endif
 
 	printf("Process: passed\n");

@@ -176,7 +176,8 @@ namespace Tool
             startup.StartupInfo.hStdError = write;
             startup.lpAttributeList = attributes;
 
-            started = CreateProcessW(nullptr, line, nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+            // Suspended until it is in its job, so nothing it starts escapes it
+            started = CreateProcessW(nullptr, line, nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr,
                                      directory != nullptr ? wideDirectory : nullptr, &startup.StartupInfo, &information) != 0;
             DeleteProcThreadAttributeList(attributes);
         }
@@ -195,10 +196,19 @@ namespace Tool
             return TOOL_FAIL("Could not start %.64s (error %lu)", arguments[0], error);
         }
 
+        // Without a job, as where this program's own job forbids one inside it, killing ends the program alone
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (job != nullptr && !AssignProcessToJobObject(job, information.hProcess))
+        {
+            CloseHandle(job);
+            job = nullptr;
+        }
+        ResumeThread(information.hThread);
         CloseHandle(information.hThread);
 
         process->handle = (u64)information.hProcess;
         process->output = (u64)read;
+        process->group = (u64)job;
         return true;
     }
 
@@ -236,7 +246,9 @@ namespace Tool
 
     void ProcessKill(Process* process)
     {
-        if (process->handle != 0)
+        if (process->group != 0)
+            TerminateJobObject((HANDLE)process->group, 1);
+        else if (process->handle != 0)
             TerminateProcess((HANDLE)process->handle, 1);
     }
 
@@ -246,6 +258,8 @@ namespace Tool
             CloseHandle((HANDLE)process->output);
         if (process->handle != 0)
             CloseHandle((HANDLE)process->handle);
+        if (process->group != 0)
+            CloseHandle((HANDLE)process->group);
 
         *process = {};
     }
@@ -305,6 +319,9 @@ namespace Tool
 
         if (child == 0)
         {
+            // A group of its own, led by it, which what it starts joins. The parent sets it too, so it holds from
+            // whichever runs first
+            setpgid(0, 0);
             i32 input = open("/dev/null", O_RDONLY);
             dup2(input, 0);
             dup2(output[1], 1);
@@ -320,6 +337,7 @@ namespace Tool
             _exit(127);
         }
 
+        setpgid(child, child);
         close(output[1]);
         close(status[1]);
         free(list);
@@ -377,7 +395,8 @@ namespace Tool
 
     void ProcessKill(Process* process)
     {
-        if (process->handle != 0)
+        // The group, or the program alone where its group is gone
+        if (process->handle != 0 && kill(-(pid_t)process->handle, SIGKILL) != 0)
             kill((pid_t)process->handle, SIGKILL);
     }
 
@@ -420,4 +439,90 @@ namespace Tool
     }
 
 #endif
+
+    //- To its end
+
+    b8 ProcessRun(const c8* const* arguments, u32 argumentCount, const c8* directory, c8* output, u64 capacity, u64* outSize, i32* outExitCode, ProcessStop* stop)
+    {
+        TOOL_ASSERT(capacity > 0, "Room for at least the terminator");
+        output[0] = 0;
+        *outSize = 0;
+        *outExitCode = -1;
+
+        // Started under the stop's lock, so a stop either comes first or finds it running
+        Process process = {};
+        if (stop != nullptr)
+        {
+            MutexLock(&stop->mutex);
+            if (stop->stopped)
+            {
+                MutexUnlock(&stop->mutex);
+                return TOOL_FAIL("Stopped before %.64s started", argumentCount > 0 ? arguments[0] : "it");
+            }
+        }
+        b8 started = ProcessStart(&process, arguments, argumentCount, directory);
+        if (stop != nullptr)
+        {
+            stop->running = started ? &process : nullptr;
+            MutexUnlock(&stop->mutex);
+        }
+        if (!started)
+            return false;
+
+        // Read to its end, whatever fits being kept
+        u64 used = 0;
+        b8 read = true;
+        for (;;)
+        {
+            c8 dropped[1024];
+            b8 room = used + 1 < capacity;
+            u64 got = 0;
+            if (!ProcessRead(&process, room ? output + used : dropped, room ? capacity - 1 - used : sizeof(dropped), &got))
+            {
+                read = false;
+                break;
+            }
+            if (got == 0)
+                break;
+            if (room)
+                used += got;
+        }
+        output[used] = 0;
+        *outSize = used;
+
+        // A stop from here on comes too late to matter: the program's output has closed
+        b8 stopped = false;
+        if (stop != nullptr)
+        {
+            MutexLock(&stop->mutex);
+            stop->running = nullptr;
+            stopped = stop->stopped;
+            MutexUnlock(&stop->mutex);
+        }
+
+        if (!read)
+            ProcessKill(&process);
+        b8 waited = ProcessWait(&process, outExitCode);
+        ProcessClose(&process);
+        if (stopped)
+            return TOOL_FAIL("Stopped %.64s", arguments[0]);
+        return read && waited;
+    }
+
+    void ProcessStopNow(ProcessStop* stop)
+    {
+        MutexLock(&stop->mutex);
+        stop->stopped = true;
+        if (stop->running != nullptr)
+            ProcessKill(stop->running);
+        MutexUnlock(&stop->mutex);
+    }
+
+    b8 ProcessStopped(ProcessStop* stop)
+    {
+        MutexLock(&stop->mutex);
+        b8 stopped = stop->stopped;
+        MutexUnlock(&stop->mutex);
+        return stopped;
+    }
 }
