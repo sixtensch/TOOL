@@ -933,6 +933,29 @@ namespace Tool
         return head + padding;
     }
 
+    b8 ArenaArrayReserveCore(Arena* arena, void** items, u64 count, u64 more, u64* capacity, u64 size, u64 alignment, u64 first, u64 limit)
+    {
+        if (more > limit - count)
+            return TOOL_FAIL("Arena '%s' array past %llu items", ArenaName(arena), (unsigned long long)limit);
+        u64 needed = count + more;
+        if (needed <= *capacity)
+            return true;
+
+        u64 grown = *capacity > limit / 2 ? limit : *capacity * 2;
+        grown = grown > needed ? grown : needed;
+        grown = grown > first ? grown : first;
+        grown = grown < limit ? grown : limit;
+
+        void* block = ArenaAllocAligned(arena, grown * size, alignment);
+        if (block == nullptr)
+            return false;
+        if (count > 0)
+            Copy(block, *items, count * size);
+        *items = block;
+        *capacity = grown;
+        return true;
+    }
+
     void ArenaPush(Arena* arena)
     {
         ArenaFrame mark = {};

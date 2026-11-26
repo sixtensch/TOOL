@@ -67,6 +67,8 @@ static void TestSearching()
 	TOOL_ASSERT(S8Find(text, S8("o")) == 4 && S8Find(text, S8("o"), 5) == 7 && S8Find(text, S8("o"), 8) == S8_NONE);
 	TOOL_ASSERT(S8Find(text, S8("xyz")) == S8_NONE && S8Find(text, S8("world")) == 6 && S8Find(text, S8("world!")) == S8_NONE);
 	TOOL_ASSERT(S8Find(text, S8(""), 3) == 3 && S8Find(text, S8(""), 99) == S8_NONE);
+	TOOL_ASSERT(S8FindIgnoreCase(text, S8("WORLD")) == 6 && S8FindIgnoreCase(text, S8("O"), 5) == 7 && S8FindIgnoreCase(text, S8("World!")) == S8_NONE);
+	TOOL_ASSERT(S8FindIgnoreCase(text, S8(""), 3) == 3 && S8FindIgnoreCase(text, S8("xyz")) == S8_NONE && S8FindIgnoreCase(S8("\xC3\x84"), S8("\xC3\xA4")) == S8_NONE);
 	TOOL_ASSERT(S8FindLast(text, S8("o")) == 7 && S8FindLast(text, S8("h")) == 0 && S8FindLast(text, S8("q")) == S8_NONE);
 	TOOL_ASSERT(S8FindLast(text, S8("")) == text.size);
 }
@@ -352,6 +354,59 @@ static void TestFixedArena()
 	TOOL_ASSERT(FixedArenaAlloc(&fixed, 100) == buffer && FixedArenaAlloc(&fixed, 0) == nullptr);
 }
 
+struct alignas(32) Wide
+{
+	u64 values[4];
+};
+
+static void TestArenaArray()
+{
+	Arena arena = {};
+	ArenaInit(&arena, Allocator(), 1024, "Arrays");
+
+	// Grows from nothing to 'first', then doubles, keeping what it holds
+	u32* numbers = nullptr;
+	u32 count = 0;
+	u32 capacity = 0;
+	for (u32 i = 0; i < 100; i++)
+	{
+		TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 1u, &capacity, 8u));
+		numbers[count++] = i * 5;
+	}
+	TOOL_ASSERT(capacity == 128);
+	for (u32 i = 0; i < count; i++)
+		TOOL_ASSERT(numbers[i] == i * 5);
+
+	// Room already there leaves the block where it is
+	u32* before = numbers;
+	TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 28u, &capacity));
+	TOOL_ASSERT(numbers == before && capacity == 128);
+
+	// Asking for more than double takes all of it at once
+	TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 1000u, &capacity));
+	TOOL_ASSERT(numbers != before && capacity == 1100 && numbers[99] == 495);
+
+	// Past what the count's type can hold, it fails and changes nothing
+	u32* kept = numbers;
+	TOOL_ASSERT(!ArenaArrayReserve(&arena, &numbers, count, U32_MAX, &capacity));
+	TOOL_ASSERT(numbers == kept && capacity == 1100);
+	ErrorClear();
+
+	// The items' own alignment, and 64-bit counts
+	Wide* wides = nullptr;
+	u64 wideCount = 0;
+	u64 wideCapacity = 0;
+	for (u64 i = 0; i < 40; i++)
+	{
+		TOOL_ASSERT(ArenaArrayReserve(&arena, &wides, wideCount, (u64)1, &wideCapacity));
+		TOOL_ASSERT(((u64)wides % alignof(Wide)) == 0);
+		wides[wideCount++] = { { i, i + 1, i + 2, i + 3 } };
+	}
+	TOOL_ASSERT(wideCapacity == 64 && wides[39].values[3] == 42);
+
+	ArenaDeInit(&arena);
+}
+
 static void TestMemory()
 {
 	u8 bytes[8];
@@ -382,6 +437,7 @@ void TestText()
 	TestCStrings();
 	TestBuilder();
 	TestFixedArena();
+	TestArenaArray();
 	TestMemory();
 	printf("Text: passed\n");
 }

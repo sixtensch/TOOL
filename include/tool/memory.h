@@ -292,6 +292,23 @@ namespace Tool
 	// The arena's name, or a placeholder if it has none. Never null.
 	const c8* ArenaName(const Arena* arena);
 
+	// Room for 'more' items after the 'count' in use of an array holding '*capacity' on the arena. An array without
+	// it moves to a new block, of twice its capacity, all the items or 'first', whichever is most, the items in use
+	// copied over; the old block stays the arena's. False, changing nothing, if the arena can't give the block.
+	//
+	// Sprite* sprites = nullptr;
+	// u32 count = 0, capacity = 0;
+	// if (ArenaArrayReserve(&arena, &sprites, count, 1u, &capacity))
+	//     sprites[count++] = sprite;
+	template<typename T>
+	inline b8 ArenaArrayReserve(Arena* arena, T** items, u32 count, u32 more, u32* capacity, u32 first = 16);
+	template<typename T>
+	inline b8 ArenaArrayReserve(Arena* arena, T** items, u64 count, u64 more, u64* capacity, u64 first = 16);
+
+	// ArenaArrayReserve's untyped core, for items of 'size' bytes each, aligned to 'alignment', the capacity growing to
+	// 'limit' at most, and failing past it
+	b8 ArenaArrayReserveCore(Arena* arena, void** items, u64 count, u64 more, u64* capacity, u64 size, u64 alignment, u64 first, u64 limit);
+
 	//~ Fixed arena
 	// Allocations are aligned to TOOL_ARENA_ALIGNMENT. Nothing is freed one at a time.
 
@@ -437,6 +454,22 @@ namespace Tool
 	inline T* ArenaPlace(Arena* arena, Args&&... args)
 	{
 		return new (Tool::Placement {}, (T*)Tool::ArenaAllocAligned(arena, sizeof(T), alignof(T))) T(static_cast<Args&&>(args)...);
+	}
+
+	template<typename T>
+	inline b8 ArenaArrayReserve(Arena* arena, T** items, u32 count, u32 more, u32* capacity, u32 first)
+	{
+		u64 wide = *capacity;
+		if (!ArenaArrayReserveCore(arena, (void**)items, count, more, &wide, sizeof(T), alignof(T), first, U32_MAX))
+			return false;
+		*capacity = (u32)wide;
+		return true;
+	}
+
+	template<typename T>
+	inline b8 ArenaArrayReserve(Arena* arena, T** items, u64 count, u64 more, u64* capacity, u64 first)
+	{
+		return ArenaArrayReserveCore(arena, (void**)items, count, more, capacity, sizeof(T), alignof(T), first, U64_MAX / sizeof(T));
 	}
 
 #if TOOL_VIRTUAL_MEMORY

@@ -15,7 +15,7 @@ Goals:
 | Header | What it holds |
 | --- | --- |
 | `basics.h` | Fixed-width types (`i32`, `u64`, `f32`, `b8`, `c8`, ...), limits, platform defines |
-| `memory.h` | Allocators: heap, pages, chunked `Arena`, `FixedArena` over a buffer, `ContiguousArena`, `MagicCircular` ring buffer; `Copy`, `Fill`, `Zero` and `MemoryEqual` are in `basics.h` |
+| `memory.h` | Allocators: heap, pages, chunked `Arena` with arrays growing on it, `FixedArena` over a buffer, `ContiguousArena`, `MagicCircular` ring buffer; `Copy`, `Fill`, `Zero` and `MemoryEqual` are in `basics.h` |
 | `text.h` | `s8` string views, slicing, searching, number parsing, UTF-8/UTF-16, bounded C strings, a growable string builder |
 | `format.h` | Opt-in `std::format`-syntax formatting, checked at compile time, with captures for deferred rendering |
 | `hash.h` / `hashmap.h` | FNV-1a and rapidhash, all `constexpr`, and an open-addressing hash map |
@@ -24,9 +24,9 @@ Goals:
 | `mathematics.h` | Scalar math named by width (`F32Sin`, `I32Wrap`) |
 | `vector.h` / `matrix.h` / `quaternion.h` / `box.h` | Vectors, column-major matrices, quaternions, AABBs |
 | `color.h` | Byte and float colors, HSV/HSL |
-| `atomic.h` / `threading.h` | Atomics, threads and zero-init primitives (mutex, semaphore, ...) on futex-style waits |
-| `io.h` | Files and directories with UTF-8 paths, the system's folders, and watching directories for changes |
-| `process.h` | Starting programs, reading what they print and waiting for them to end |
+| `atomic.h` / `threading.h` | Atomics, acquire and release among them, threads and zero-init primitives (mutex, semaphore, ...) on futex-style waits |
+| `io.h` | Files and directories with UTF-8 paths, whole files written only where they differ, the system's folders, and watching directories for changes |
+| `process.h` | Starting programs, reading what they print and waiting for them to end, or running one to its end, stoppable from another thread; ending one ends what it started |
 | `network.h` | IPv4/IPv6 addresses, name lookup, non-blocking TCP and UDP sockets, polling |
 | `http.h` | URLs, a polled HTTP/1.1 server and client, WebSocket both ends (the browser's on the web) |
 | `json.h` | Reading JSON into a tree, and writing it into a string builder |

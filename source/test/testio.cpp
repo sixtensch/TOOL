@@ -89,6 +89,29 @@ static void TestFiles()
 	TOOL_ASSERT(!FileExists("tooltest_io/a/whole.bin.tmp"));
 	TOOL_ASSERT(!FileReadAll("tooltest_io/a/missing", &all, &allSize, Allocator()) && all == nullptr);
 
+	// Written only where it differs: the same bytes leave the file and its time of change alone, past one chunk too
+	const u64 longSize = 40 * 1024;
+	u8* longData = (u8*)AllocatorAlloc(Allocator(), longSize);
+	for (u64 i = 0; i < longSize; i++)
+		longData[i] = (u8)(i * 7);
+	TOOL_ASSERT(FileWriteAllIfDifferent("tooltest_io/a/same.bin", longData, longSize));
+	PathInfo written = {};
+	TOOL_ASSERT(PathInfoGet("tooltest_io/a/same.bin", &written) && written.size == longSize);
+	ThreadSleep(50);
+	TOOL_ASSERT(FileWriteAllIfDifferent("tooltest_io/a/same.bin", longData, longSize));
+	PathInfo kept = {};
+	TOOL_ASSERT(PathInfoGet("tooltest_io/a/same.bin", &kept) && kept.modified == written.modified);
+	longData[longSize - 1]++;
+	TOOL_ASSERT(FileWriteAllIfDifferent("tooltest_io/a/same.bin", longData, longSize));
+	TOOL_ASSERT(FileReadAll("tooltest_io/a/same.bin", &all, &allSize, Allocator()));
+	TOOL_ASSERT(allSize == longSize && memcmp(all, longData, longSize) == 0);
+	AllocatorDealloc(Allocator(), all);
+	TOOL_ASSERT(FileWriteAllIfDifferent("tooltest_io/a/same.bin", "short", 5));
+	TOOL_ASSERT(FileReadAll("tooltest_io/a/same.bin", &all, &allSize, Allocator()));
+	TOOL_ASSERT(allSize == 5 && memcmp(all, "short", 6) == 0);
+	AllocatorDealloc(Allocator(), all);
+	AllocatorDealloc(Allocator(), longData);
+
 	AllocatorDealloc(Allocator(), data);
 	AllocatorDealloc(Allocator(), back);
 }

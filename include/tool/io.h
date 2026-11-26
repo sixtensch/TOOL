@@ -127,6 +127,10 @@ namespace Tool
 	// loss leaves either the old contents or the new, never part of either. 'timeout' covers both steps together.
 	b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout = fileRetryTimeout);
 
+	// As FileWriteAll, unless the file already holds exactly 'data': then it is left as it is, its time of change too,
+	// so what watches it or builds from it sees nothing new.
+	b8 FileWriteAllIfDifferent(const c8* path, const void* data, u64 size, u32 timeout = fileRetryTimeout);
+
 	//~ Paths
 
 	b8 PathInfoGet(const c8* path, PathInfo* outInfo); // False if nothing is there

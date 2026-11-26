@@ -114,6 +114,7 @@ namespace Tool
 	b8 S8StartsWith(s8 string, s8 prefix);
 	b8 S8EndsWith(s8 string, s8 suffix);
 	u64 S8Find(s8 string, s8 needle, u64 start = 0); // The index of the first match from 'start', or S8_NONE
+	u64 S8FindIgnoreCase(s8 string, s8 needle, u64 start = 0); // As S8Find, ASCII letters matching either case
 	u64 S8FindLast(s8 string, s8 needle);            // The index of the last match, or S8_NONE
 
 	//~ Slicing

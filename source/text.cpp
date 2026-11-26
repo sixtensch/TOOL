@@ -407,6 +407,18 @@ namespace Tool
         return S8_NONE;
     }
 
+    u64 S8FindIgnoreCase(s8 string, s8 needle, u64 start)
+    {
+        if (start > string.size || needle.size > string.size - start)
+            return S8_NONE;
+
+        for (u64 i = start; i <= string.size - needle.size; i++)
+            if (S8EqualIgnoreCase({ string.str + i, needle.size }, needle))
+                return i;
+
+        return S8_NONE;
+    }
+
     u64 S8FindLast(s8 string, s8 needle)
     {
         if (needle.size > string.size)

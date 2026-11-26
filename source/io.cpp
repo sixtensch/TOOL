@@ -2209,4 +2209,33 @@ namespace Tool
 
         return success;
     }
+
+    // Whether the file at 'path' holds exactly 'data'. False for anything it can't read, which a write then tries
+    static b8 FileHolds(const c8* path, const void* data, u64 size)
+    {
+        PathInfo info = {};
+        if (!PathInfoGet(path, &info) || info.directory || info.size != size)
+            return false;
+
+        File file = 0;
+        if (!FileOpen(&file, path, OpenModeRead, OpenFlagsShareRead, 0))
+            return false;
+
+        u8 chunk[16 * 1024];
+        b8 same = FileSize(file) == size;
+        for (u64 at = 0; same && at < size;)
+        {
+            u64 want = size - at < sizeof(chunk) ? size - at : sizeof(chunk);
+            u64 read = 0;
+            same = FileRead(file, chunk, want, &read) && read == want && MemoryEqual(chunk, (const u8*)data + at, want);
+            at += want;
+        }
+        FileClose(file);
+        return same;
+    }
+
+    b8 FileWriteAllIfDifferent(const c8* path, const void* data, u64 size, u32 timeout)
+    {
+        return FileHolds(path, data, size) || FileWriteAll(path, data, size, timeout);
+    }
 }

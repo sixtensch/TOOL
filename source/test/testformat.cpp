@@ -247,6 +247,12 @@ static void TestTool()
 	TOOL_ASSERT(CStr8Format(buffer, 3, "{}", "a\xC3\xA9") == 1 && strcmp(buffer, "a") == 0);
 	TOOL_ASSERT(CStr8Format(buffer, 0, "{}", 1) == 0);
 
+	// A character array, up to its terminator
+	c8 name[32] = "short";
+	struct Named { c8 name[16]; };
+	const Named named = { "held" };
+	TOOL_ASSERT(CStr8Format(buffer, sizeof(buffer), "{}/{:>6}", name, named.name) == 12 && strcmp(buffer, "short/  held") == 0);
+
 	s8 view = S8("view, not terminated");
 	view.size = 4;
 	TOOL_ASSERT(CStr8Format(buffer, sizeof(buffer), "[{:>6}]", view) == 8 && strcmp(buffer, "[  view]") == 0);
