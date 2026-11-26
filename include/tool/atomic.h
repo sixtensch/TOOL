@@ -8,7 +8,8 @@
 //~ Atomics
 //
 // Values shared between threads, read and changed only through these functions. Every operation is sequentially
-// consistent: all threads see all atomic operations happen in one order, consistent with each thread's own order.
+// consistent, all threads seeing all of them happen in one order consistent with each thread's own, but those in
+// "Acquire and release", which order only what a hand-off between two threads needs, and cost less for it.
 // Zero-initialized atomics hold 0. Each type has the same size and alignment on every platform, except that
 // AtomicPointer is pointer sized.
 //
@@ -112,6 +113,26 @@ namespace Tool
 	inline void AtomicPointerStore(AtomicPointer* atomic, void* value);
 	inline void* AtomicPointerExchange(AtomicPointer* atomic, void* value);
 	inline b8 AtomicPointerCompareExchange(AtomicPointer* atomic, void** expected, void* desired);
+
+	//~ Acquire and release
+	// What a thread writes before a release store is seen by a thread whose acquire load reads the value stored, as
+	// std::memory_order_acquire and _release. Fences order a thread's own loads and stores around them, plain ones
+	// included, as std::atomic_thread_fence does: an acquire fence keeps later loads and stores after earlier loads,
+	// and a release fence keeps earlier loads and stores before later stores.
+
+	inline u32 AtomicU32LoadAcquire(const AtomicU32* atomic);
+	inline void AtomicU32StoreRelease(AtomicU32* atomic, u32 value);
+	inline u64 AtomicU64LoadAcquire(const AtomicU64* atomic);
+	inline void AtomicU64StoreRelease(AtomicU64* atomic, u64 value);
+	inline i32 AtomicI32LoadAcquire(const AtomicI32* atomic);
+	inline void AtomicI32StoreRelease(AtomicI32* atomic, i32 value);
+	inline i64 AtomicI64LoadAcquire(const AtomicI64* atomic);
+	inline void AtomicI64StoreRelease(AtomicI64* atomic, i64 value);
+	inline void* AtomicPointerLoadAcquire(const AtomicPointer* atomic);
+	inline void AtomicPointerStoreRelease(AtomicPointer* atomic, void* value);
+
+	inline void AtomicFenceAcquire();
+	inline void AtomicFenceRelease();
 } //namespace Tool
 
 
@@ -138,10 +159,12 @@ extern "C" long _InterlockedXor(long volatile* value, long mask);
 extern "C" __int64 _InterlockedCompareExchange64(__int64 volatile* destination, __int64 exchange, __int64 comparand);
 extern "C" __int32 __iso_volatile_load32(const volatile __int32* location);
 extern "C" __int64 __iso_volatile_load64(const volatile __int64* location);
+extern "C" void __iso_volatile_store32(volatile __int32* location, __int32 value);
+extern "C" void __iso_volatile_store64(volatile __int64* location, __int64 value);
 extern "C" void _ReadWriteBarrier(void);
 #pragma intrinsic(_InterlockedExchange, _InterlockedCompareExchange, _InterlockedExchangeAdd)
 #pragma intrinsic(_InterlockedAnd, _InterlockedOr, _InterlockedXor, _InterlockedCompareExchange64)
-#pragma intrinsic(__iso_volatile_load32, __iso_volatile_load64, _ReadWriteBarrier)
+#pragma intrinsic(__iso_volatile_load32, __iso_volatile_load64, __iso_volatile_store32, __iso_volatile_store64, _ReadWriteBarrier)
 #if !TOOL_X86
 extern "C" __int64 _InterlockedExchange64(__int64 volatile* target, __int64 value);
 extern "C" __int64 _InterlockedExchangeAdd64(__int64 volatile* addend, __int64 value);
@@ -177,6 +200,12 @@ namespace Tool
 	{
 		return __atomic_compare_exchange_n(atomic, expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 	}
+
+	template<typename T> inline T AtomicRawLoadAcquire(const T* atomic) { return __atomic_load_n(atomic, __ATOMIC_ACQUIRE); }
+	template<typename T> inline void AtomicRawStoreRelease(T* atomic, T value) { __atomic_store_n(atomic, value, __ATOMIC_RELEASE); }
+
+	inline void AtomicFenceAcquire() { __atomic_thread_fence(__ATOMIC_ACQUIRE); }
+	inline void AtomicFenceRelease() { __atomic_thread_fence(__ATOMIC_RELEASE); }
 
 #else
 
@@ -312,6 +341,54 @@ namespace Tool
 
 #undef TOOL_ATOMIC_UPDATE_64
 
+	// x86 keeps loads in order with loads and stores with stores, so only the compiler needs holding back. ARM64 takes
+	// the barrier for loads (ISHLD) or for everything (ISH).
+	inline void AtomicFenceAcquire()
+	{
+#if TOOL_ARM64
+		__dmb(0x9);
+#else
+		_ReadWriteBarrier();
+#endif
+	}
+
+	inline void AtomicFenceRelease()
+	{
+#if TOOL_ARM64
+		__dmb(0xB);
+#else
+		_ReadWriteBarrier();
+#endif
+	}
+
+	template<typename T>
+	inline T AtomicRawLoadAcquire(const T* atomic)
+	{
+		T value;
+		if constexpr (sizeof(T) == 4)
+			value = (T)__iso_volatile_load32((const volatile __int32*)atomic);
+		else
+			value = (T)__iso_volatile_load64((const volatile __int64*)atomic);
+		AtomicFenceAcquire();
+		return value;
+	}
+
+	template<typename T>
+	inline void AtomicRawStoreRelease(T* atomic, T value)
+	{
+		AtomicFenceRelease();
+		if constexpr (sizeof(T) == 4)
+			__iso_volatile_store32((volatile __int32*)atomic, (__int32)value);
+		else
+		{
+#if TOOL_X86
+			AtomicRawExchange(atomic, value); // A whole 64-bit store on 32-bit x86 takes a locked exchange
+#else
+			__iso_volatile_store64((volatile __int64*)atomic, (__int64)value);
+#endif
+		}
+	}
+
 #endif
 
 	//~ u32
@@ -381,6 +458,24 @@ namespace Tool
 	inline void AtomicPointerStore(AtomicPointer* atomic, void* value) { AtomicRawStore((AtomicPointerBits*)&atomic->value, (AtomicPointerBits)value); }
 	inline void* AtomicPointerExchange(AtomicPointer* atomic, void* value) { return (void*)AtomicRawExchange((AtomicPointerBits*)&atomic->value, (AtomicPointerBits)value); }
 	inline b8 AtomicPointerCompareExchange(AtomicPointer* atomic, void** expected, void* desired) { return AtomicRawCompareExchange((AtomicPointerBits*)&atomic->value, (AtomicPointerBits*)expected, (AtomicPointerBits)desired); }
+#endif
+
+	//~ Acquire and release
+
+	inline u32 AtomicU32LoadAcquire(const AtomicU32* atomic) { return AtomicRawLoadAcquire(&atomic->value); }
+	inline void AtomicU32StoreRelease(AtomicU32* atomic, u32 value) { AtomicRawStoreRelease(&atomic->value, value); }
+	inline u64 AtomicU64LoadAcquire(const AtomicU64* atomic) { return AtomicRawLoadAcquire(&atomic->value); }
+	inline void AtomicU64StoreRelease(AtomicU64* atomic, u64 value) { AtomicRawStoreRelease(&atomic->value, value); }
+	inline i32 AtomicI32LoadAcquire(const AtomicI32* atomic) { return (i32)AtomicRawLoadAcquire((const u32*)&atomic->value); }
+	inline void AtomicI32StoreRelease(AtomicI32* atomic, i32 value) { AtomicRawStoreRelease((u32*)&atomic->value, (u32)value); }
+	inline i64 AtomicI64LoadAcquire(const AtomicI64* atomic) { return (i64)AtomicRawLoadAcquire((const u64*)&atomic->value); }
+	inline void AtomicI64StoreRelease(AtomicI64* atomic, i64 value) { AtomicRawStoreRelease((u64*)&atomic->value, (u64)value); }
+#if TOOL_ATOMIC_BUILTIN
+	inline void* AtomicPointerLoadAcquire(const AtomicPointer* atomic) { return AtomicRawLoadAcquire(&atomic->value); }
+	inline void AtomicPointerStoreRelease(AtomicPointer* atomic, void* value) { AtomicRawStoreRelease(&atomic->value, value); }
+#else
+	inline void* AtomicPointerLoadAcquire(const AtomicPointer* atomic) { return (void*)AtomicRawLoadAcquire((const AtomicPointerBits*)&atomic->value); }
+	inline void AtomicPointerStoreRelease(AtomicPointer* atomic, void* value) { AtomicRawStoreRelease((AtomicPointerBits*)&atomic->value, (AtomicPointerBits)value); }
 #endif
 } //namespace Tool
 

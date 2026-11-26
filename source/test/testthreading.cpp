@@ -100,6 +100,52 @@ static void TestAtomicOperations()
 	void* pointerExpected = &a;
 	TOOL_ASSERT(!AtomicPointerCompareExchange(&pointer, &pointerExpected, nullptr) && pointerExpected == &b);
 	TOOL_ASSERT(AtomicPointerCompareExchange(&pointer, &pointerExpected, nullptr) && AtomicPointerLoad(&pointer) == nullptr);
+
+	// Acquire and release read and write as the others do
+	AtomicU32StoreRelease(&u, 7);
+	AtomicU64StoreRelease(&wide, 0x1234567890ull);
+	AtomicI32StoreRelease(&i, -7);
+	AtomicI64StoreRelease(&l, -0x1234567890ll);
+	AtomicPointerStoreRelease(&pointer, &a);
+	AtomicFenceAcquire();
+	AtomicFenceRelease();
+	TOOL_ASSERT(AtomicU32LoadAcquire(&u) == 7 && AtomicU64LoadAcquire(&wide) == 0x1234567890ull);
+	TOOL_ASSERT(AtomicI32LoadAcquire(&i) == -7 && AtomicI64LoadAcquire(&l) == -0x1234567890ll);
+	TOOL_ASSERT(AtomicPointerLoadAcquire(&pointer) == &a);
+}
+
+// One thread writes plain values, then publishes how many with a release store; the other reads the count with an
+// acquire load, and every value up to it must be there
+struct HandOffTest
+{
+	u32 values[4096];
+	AtomicU32 published;
+};
+
+static void HandOffWrite(void* data)
+{
+	HandOffTest* test = (HandOffTest*)data;
+	for (u32 n = 0; n < 4096; n++)
+	{
+		test->values[n] = n * 3 + 1;
+		AtomicU32StoreRelease(&test->published, n + 1);
+	}
+}
+
+static void TestAtomicHandOff()
+{
+	static HandOffTest test;
+	test = {};
+	Thread writer = ThreadCreate(HandOffWrite, &test);
+	TOOL_ASSERT(writer != 0);
+	for (u32 seen = 0; seen < 4096;)
+	{
+		u32 now = AtomicU32LoadAcquire(&test.published);
+		for (u32 n = seen; n < now; n++)
+			TOOL_ASSERT(test.values[n] == n * 3 + 1);
+		seen = now;
+	}
+	ThreadJoin(writer);
 }
 
 struct CounterTest
@@ -596,6 +642,7 @@ void TestThreading()
 {
 	TestAtomicOperations();
 	TestAtomicContention();
+	TestAtomicHandOff();
 	TestThreads();
 	TestMutex();
 	TestCondition();
