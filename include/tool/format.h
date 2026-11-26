@@ -19,9 +19,9 @@
 // as they render.
 //
 // Formats bool, c8 (as a character), every integer type, unscoped enums (as integers), f32 and f64 (shortest
-// round trip by default), s8, C strings and c8 arrays (up to their terminator, with no cast), pointers, and TOOL's vectors, colors and quaternions, whose spec
-// applies to each component: "{:.2f}" on a v2 gives "(1.00, 2.00)". Any other type becomes formattable with a
-// FormatArgMake overload beside it:
+// round trip by default), s8, C strings and c8 arrays (up to their terminator, with no cast), pointers, and TOOL's
+// vectors, colors and quaternions, whose spec applies to each component: "{:.2f}" on a v2 gives "(1.00, 2.00)". Any
+// other type becomes formattable with a FormatArgMake overload beside it:
 //
 //     struct Coin { i32 value; };
 //

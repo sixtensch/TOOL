@@ -14,7 +14,8 @@
 // in the thread's error record (error.h). Programs can't be started on the web, where ProcessStart always fails.
 //
 // A program and whatever it starts are held together, in a job object on Windows and a process group of their own on
-// Unix, so ending it ends them all. On Unix the group also keeps a terminal's Ctrl+C from reaching them.
+// Unix, so ending it ends them all. On Unix the group is in the terminal's background: its Ctrl+C doesn't reach them,
+// and one reading from the terminal stops.
 //
 // Process process = {};
 // const c8* arguments[] = { "tool.exe", "--name", "a value" };
@@ -56,9 +57,10 @@ namespace Tool
     // Lets another thread stop a ProcessRun midway. Zeroed is ready; once stopped, it stops every run given it.
     struct ProcessStop
     {
-        Mutex mutex;      // Internal
-        Process* running; // Internal: the run's program, while it reads
-        b8 stopped;       // Internal: read it through ProcessStopped
+        Mutex mutex;     // Internal
+        Process running; // Internal: the run's program, until it has been waited for
+        b8 live;         // Internal: 'running' is
+        b8 stopped;      // Internal: read it through ProcessStopped
     };
 
 

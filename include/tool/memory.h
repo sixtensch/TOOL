@@ -298,12 +298,12 @@ namespace Tool
 	//
 	// Sprite* sprites = nullptr;
 	// u32 count = 0, capacity = 0;
-	// if (ArenaArrayReserve(&arena, &sprites, count, 1u, &capacity))
+	// if (ArenaArrayReserve(&arena, &sprites, count, 1, &capacity))
 	//     sprites[count++] = sprite;
-	template<typename T>
-	inline b8 ArenaArrayReserve(Arena* arena, T** items, u32 count, u32 more, u32* capacity, u32 first = 16);
-	template<typename T>
-	inline b8 ArenaArrayReserve(Arena* arena, T** items, u64 count, u64 more, u64* capacity, u64 first = 16);
+	//
+	// The capacity is any unsigned integer type, which it never grows past.
+	template<typename T, typename N>
+	inline b8 ArenaArrayReserve(Arena* arena, T** items, u64 count, u64 more, N* capacity, u64 first = 16);
 
 	// ArenaArrayReserve's untyped core, for items of 'size' bytes each, aligned to 'alignment', the capacity growing to
 	// 'limit' at most, and failing past it
@@ -456,20 +456,16 @@ namespace Tool
 		return new (Tool::Placement {}, (T*)Tool::ArenaAllocAligned(arena, sizeof(T), alignof(T))) T(static_cast<Args&&>(args)...);
 	}
 
-	template<typename T>
-	inline b8 ArenaArrayReserve(Arena* arena, T** items, u32 count, u32 more, u32* capacity, u32 first)
+	template<typename T, typename N>
+	inline b8 ArenaArrayReserve(Arena* arena, T** items, u64 count, u64 more, N* capacity, u64 first)
 	{
+		static_assert((N)-1 > (N)0, "The capacity is an unsigned integer");
+		u64 most = (u64)(N)-1 < U64_MAX / sizeof(T) ? (u64)(N)-1 : U64_MAX / sizeof(T);
 		u64 wide = *capacity;
-		if (!ArenaArrayReserveCore(arena, (void**)items, count, more, &wide, sizeof(T), alignof(T), first, U32_MAX))
+		if (!ArenaArrayReserveCore(arena, (void**)items, count, more, &wide, sizeof(T), alignof(T), first, most))
 			return false;
-		*capacity = (u32)wide;
+		*capacity = (N)wide;
 		return true;
-	}
-
-	template<typename T>
-	inline b8 ArenaArrayReserve(Arena* arena, T** items, u64 count, u64 more, u64* capacity, u64 first)
-	{
-		return ArenaArrayReserveCore(arena, (void**)items, count, more, capacity, sizeof(T), alignof(T), first, U64_MAX / sizeof(T));
 	}
 
 #if TOOL_VIRTUAL_MEMORY

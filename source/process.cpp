@@ -463,7 +463,8 @@ namespace Tool
         b8 started = ProcessStart(&process, arguments, argumentCount, directory);
         if (stop != nullptr)
         {
-            stop->running = started ? &process : nullptr;
+            stop->running = process;
+            stop->live = started;
             MutexUnlock(&stop->mutex);
         }
         if (!started)
@@ -490,19 +491,19 @@ namespace Tool
         output[used] = 0;
         *outSize = used;
 
-        // A stop from here on comes too late to matter: the program's output has closed
+        // Still stoppable while waited for, as a program may close its output and go on. The stop kills through its own
+        // copy, which the wait leaves alone.
+        if (!read)
+            ProcessKill(&process);
+        b8 waited = ProcessWait(&process, outExitCode);
         b8 stopped = false;
         if (stop != nullptr)
         {
             MutexLock(&stop->mutex);
-            stop->running = nullptr;
+            stop->live = false;
             stopped = stop->stopped;
             MutexUnlock(&stop->mutex);
         }
-
-        if (!read)
-            ProcessKill(&process);
-        b8 waited = ProcessWait(&process, outExitCode);
         ProcessClose(&process);
         if (stopped)
             return TOOL_FAIL("Stopped %.64s", arguments[0]);
@@ -513,8 +514,8 @@ namespace Tool
     {
         MutexLock(&stop->mutex);
         stop->stopped = true;
-        if (stop->running != nullptr)
-            ProcessKill(stop->running);
+        if (stop->live)
+            ProcessKill(&stop->running);
         MutexUnlock(&stop->mutex);
     }
 

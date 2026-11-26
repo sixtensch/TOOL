@@ -370,7 +370,7 @@ static void TestArenaArray()
 	u32 capacity = 0;
 	for (u32 i = 0; i < 100; i++)
 	{
-		TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 1u, &capacity, 8u));
+		TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 1, &capacity, 8));
 		numbers[count++] = i * 5;
 	}
 	TOOL_ASSERT(capacity == 128);
@@ -379,11 +379,11 @@ static void TestArenaArray()
 
 	// Room already there leaves the block where it is
 	u32* before = numbers;
-	TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 28u, &capacity));
+	TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 28, &capacity));
 	TOOL_ASSERT(numbers == before && capacity == 128);
 
 	// Asking for more than double takes all of it at once
-	TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 1000u, &capacity));
+	TOOL_ASSERT(ArenaArrayReserve(&arena, &numbers, count, 1000, &capacity));
 	TOOL_ASSERT(numbers != before && capacity == 1100 && numbers[99] == 495);
 
 	// Past what the count's type can hold, it fails and changes nothing
@@ -398,7 +398,7 @@ static void TestArenaArray()
 	u64 wideCapacity = 0;
 	for (u64 i = 0; i < 40; i++)
 	{
-		TOOL_ASSERT(ArenaArrayReserve(&arena, &wides, wideCount, (u64)1, &wideCapacity));
+		TOOL_ASSERT(ArenaArrayReserve(&arena, &wides, wideCount, 1, &wideCapacity));
 		TOOL_ASSERT(((u64)wides % alignof(Wide)) == 0);
 		wides[wideCount++] = { { i, i + 1, i + 2, i + 3 } };
 	}

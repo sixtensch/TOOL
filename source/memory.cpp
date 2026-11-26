@@ -936,7 +936,7 @@ namespace Tool
     b8 ArenaArrayReserveCore(Arena* arena, void** items, u64 count, u64 more, u64* capacity, u64 size, u64 alignment, u64 first, u64 limit)
     {
         if (more > limit - count)
-            return TOOL_FAIL("Arena '%s' array past %llu items", ArenaName(arena), (unsigned long long)limit);
+            return TOOL_FAIL("Arena '%s' array past %llu items.", ArenaName(arena), (unsigned long long)limit);
         u64 needed = count + more;
         if (needed <= *capacity)
             return true;
