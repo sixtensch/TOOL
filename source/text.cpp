@@ -382,6 +382,21 @@ namespace Tool
         return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
     }
 
+    i32 S8CompareIgnoreCase(s8 a, s8 b)
+    {
+        u64 shared = a.size < b.size ? a.size : b.size;
+        for (u64 i = 0; i < shared; i++)
+        {
+            u8 x = (u8)C8ToLower(a.str[i]);
+            u8 y = (u8)C8ToLower(b.str[i]);
+            if (x != y)
+                return x < y ? -1 : 1;
+        }
+        if (a.size != b.size)
+            return a.size < b.size ? -1 : 1;
+        return S8Compare(a, b);
+    }
+
     b8 S8StartsWith(s8 string, s8 prefix)
     {
         return prefix.size <= string.size && BytesEqual(string.str, prefix.str, prefix.size);

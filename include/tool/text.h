@@ -111,6 +111,7 @@ namespace Tool
 	b8 S8Equal(s8 a, s8 b);
 	b8 S8EqualIgnoreCase(s8 a, s8 b); // ASCII letters only
 	i32 S8Compare(s8 a, s8 b);        // Bytewise: negative, 0 or positive, for sorting
+	i32 S8CompareIgnoreCase(s8 a, s8 b); // As S8Compare with ASCII letters' case aside, ties then bytewise, so "b" < "C" < "c"
 	b8 S8StartsWith(s8 string, s8 prefix);
 	b8 S8EndsWith(s8 string, s8 suffix);
 	u64 S8Find(s8 string, s8 needle, u64 start = 0); // The index of the first match from 'start', or S8_NONE

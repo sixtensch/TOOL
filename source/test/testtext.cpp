@@ -60,6 +60,8 @@ static void TestSearching()
 	TOOL_ASSERT(S8Compare(S8("abc"), S8("abd")) < 0 && S8Compare(S8("abd"), S8("abc")) > 0);
 	TOOL_ASSERT(S8Compare(S8("ab"), S8("abc")) < 0 && S8Compare(S8("abc"), S8("ab")) > 0 && S8Compare(S8("x"), S8("x")) == 0);
 	TOOL_ASSERT(S8Compare(S8("\xC3"), S8("a")) > 0); // Bytes compare unsigned
+	TOOL_ASSERT(S8CompareIgnoreCase(S8("b"), S8("C")) < 0 && S8CompareIgnoreCase(S8("C"), S8("c")) < 0 && S8CompareIgnoreCase(S8("c"), S8("C")) > 0);
+	TOOL_ASSERT(S8CompareIgnoreCase(S8("Ab"), S8("abc")) < 0 && S8CompareIgnoreCase(S8("x"), S8("x")) == 0 && S8CompareIgnoreCase(S8("\xC3"), S8("Z")) > 0);
 
 	s8 text = S8("hello world");
 	TOOL_ASSERT(S8StartsWith(text, S8("hello")) && !S8StartsWith(text, S8("world")) && S8StartsWith(text, S8("")));
