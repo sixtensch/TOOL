@@ -56,7 +56,7 @@ namespace Tool
         u64 handle; // Internal
         u64 output; // Internal
         u64 input;  // Internal: the pipe to its standard input, 0 where it reads nothing
-        u64 group; // Internal: Windows' job holding it and what it starts, 0 where none could be made
+        u64 group;  // Internal: Windows' job holding it and what it starts, 0 where none could be made
     };
 
     // Lets another thread stop a ProcessRun midway. Zeroed is ready; once stopped, it stops every run given it.
