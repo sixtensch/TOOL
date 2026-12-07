@@ -9,7 +9,8 @@
 //~ Processes
 //
 // Starts another program, reads what it prints, and waits for it to end. Its standard output and error come merged
-// through one stream, and its standard input is empty. Text is UTF-8. Arguments go to the program exactly as given,
+// through one stream. Its standard input is empty, or, started with its input piped, what is written to it until that
+// is closed, as an encoder takes frames. Text is UTF-8. Arguments go to the program exactly as given,
 // so nothing needs quoting for a shell, and no shell is involved. Functions that can fail return false and record why
 // in the thread's error record (error.h). Programs can't be started on the web, where ProcessStart always fails.
 //
@@ -39,6 +40,9 @@
 // if (ProcessRun(arguments, 3, nullptr, output, sizeof(output), &size, &code, &stop))
 //     ...
 // ProcessStopNow(&stop); // From another thread
+//
+// A program reading its input prints as it goes, so one thread writes while another reads: each waits on a full pipe,
+// and killing it from a third ends both waits.
 
 
 
@@ -51,7 +55,8 @@ namespace Tool
     {
         u64 handle; // Internal
         u64 output; // Internal
-        u64 group;  // Internal: Windows' job holding it and what it starts, 0 where none could be made
+        u64 input;  // Internal: the pipe to its standard input, 0 where it reads nothing
+        u64 group; // Internal: Windows' job holding it and what it starts, 0 where none could be made
     };
 
     // Lets another thread stop a ProcessRun midway. Zeroed is ready; once stopped, it stops every run given it.
@@ -70,12 +75,21 @@ namespace Tool
     //~ Step by step
 
     // Start a program: arguments[0] is its path, or a name found through the system's search path. It runs in
-    // 'directory', or in this program's working directory for null. False if it could not be started.
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory = nullptr);
+    // 'directory', or in this program's working directory for null. 'inputPiped' gives it a standard input written by
+    // ProcessWrite. False if it could not be started.
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory = nullptr, b8 inputPiped = false);
 
     // Read what the program has printed, waiting for some if there is none yet. 'outRead' is 0 once it has ended and
     // everything was read. A program printing more than is read waits for it, so read until then before waiting.
     b8 ProcessRead(Process* process, void* destination, u64 capacity, u64* outRead);
+
+    // Write all of 'size' bytes to the input of a program started with it piped, waiting while it is behind. False if it
+    // ended, closed its input or was killed first, or the write failed. One thread at a time, while another reads.
+    b8 ProcessWrite(Process* process, const void* source, u64 size);
+
+    // End the program's input, as the end of a file, which a program reading to the end waits for. Nothing where it
+    // isn't piped or is already closed.
+    void ProcessInputClose(Process* process);
 
     // Wait for the program to end, and report its exit code.
     b8 ProcessWait(Process* process, i32* outExitCode);
@@ -84,7 +98,7 @@ namespace Tool
     // closed. Any thread, while another reads or waits.
     void ProcessKill(Process* process);
 
-    // Release the process. The program, and what it started, go on running if they haven't ended.
+    // Release the process, closing its input. The program, and what it started, go on running if they haven't ended.
     void ProcessClose(Process* process);
 
     //~ To its end

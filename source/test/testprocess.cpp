@@ -113,6 +113,66 @@ void TestProcess()
 	ProcessClose(&process);
 	TOOL_ASSERT(SecondsSince<f64>(killed) < 20.0);
 
+	// A piped input: what is written reaches it, and closing it ends what it reads
+	const c8* sorting[] = { "sort" };
+	TOOL_ASSERT(ProcessStart(&process, sorting, 1, nullptr, true));
+	const c8 unsorted[] = "pear\napple\n";
+	TOOL_ASSERT(ProcessWrite(&process, unsorted, sizeof(unsorted) - 1));
+	ProcessInputClose(&process);
+	u64 sortedSize = 0;
+	while (ProcessRead(&process, output + sortedSize, sizeof(output) - 1 - sortedSize, &read) && read > 0)
+		sortedSize += read;
+	output[sortedSize] = 0;
+	TOOL_ASSERT(ProcessWait(&process, &code) && code == 0);
+	ProcessClose(&process);
+	TOOL_ASSERT(strstr(output, "apple") != nullptr && strstr(output, "pear") > strstr(output, "apple"));
+
+	// More than a pipe holds, read back on another thread as it is written
+#if TOOL_WINDOWS
+	const c8* passing[] = { "findstr", "^" };
+#else
+	const c8* passing[] = { "cat" };
+#endif
+	struct Passed
+	{
+		Process* process;
+		u64 size;
+	};
+	TOOL_ASSERT(ProcessStart(&process, passing, sizeof(passing) / sizeof(passing[0]), nullptr, true));
+	Passed passed = { &process, 0 };
+	Thread reader = ThreadCreate([](void* data)
+	{
+		Passed* passed = (Passed*)data;
+		c8 buffer[65536];
+		u64 got = 0;
+		while (ProcessRead(passed->process, buffer, sizeof(buffer), &got) && got > 0)
+			passed->size += got;
+	}, &passed);
+	TOOL_ASSERT(reader != 0);
+	static c8 block[64 * 1024];
+	for (u32 i = 0; i < sizeof(block); i++)
+		block[i] = (i % 64 == 63) ? '\n' : 'x';
+	for (u32 i = 0; i < 64; i++)
+		TOOL_ASSERT(ProcessWrite(&process, block, sizeof(block)));
+	ProcessInputClose(&process);
+	ThreadJoin(reader);
+	TOOL_ASSERT(ProcessWait(&process, &code) && code == 0);
+	ProcessClose(&process);
+	TOOL_ASSERT(passed.size >= 64 * sizeof(block)); // Windows' findstr may end lines with \r\n
+
+	// Writing to a program that has ended fails, and only the write
+	const c8* quitting[] = { shell, shellRun, "exit 0" };
+	TOOL_ASSERT(ProcessStart(&process, quitting, 3, nullptr, true));
+	TOOL_ASSERT(ProcessWait(&process, &code) && code == 0);
+	TOOL_ASSERT(!ProcessWrite(&process, block, sizeof(block)));
+	ProcessClose(&process);
+
+	// Not piped, it can't be written to
+	TOOL_ASSERT(ProcessStart(&process, quitting, 3));
+	TOOL_ASSERT(!ProcessWrite(&process, block, sizeof(block)));
+	TOOL_ASSERT(ProcessWait(&process, &code));
+	ProcessClose(&process);
+
 	// Run to its end: what it said, kept as far as it fits
 	u64 size = 0;
 	const c8* hello[] = { shell, shellRun, "echo hello" };

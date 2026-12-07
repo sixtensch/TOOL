@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ namespace Tool
     // Longest command line Windows takes, in UTF-16 units, terminator included
     static constexpr u32 CommandLineCapacity = 32768;
     static constexpr u32 DirectoryCapacity = 1024;
+    static constexpr u32 InputPipeSize = 1 << 20; // Bytes a piped input holds before a write waits, a suggestion to Windows
 
     // Appends one UTF-8 argument, quoted as programs parse their command lines: backslashes count only before a
     // quote, where each is doubled. False if it doesn't fit or isn't valid.
@@ -101,7 +103,7 @@ namespace Tool
         return fits;
     }
 
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory)
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped)
     {
         *process = {};
 
@@ -154,7 +156,25 @@ namespace Tool
         }
         SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
 
-        HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr);
+        // Its input: nothing, or a pipe whose write end only this program holds, so the program sees its end once closed here
+        HANDLE input = nullptr;
+        HANDLE feed = nullptr;
+        if (inputPiped)
+        {
+            if (!CreatePipe(&input, &feed, &inherit, InputPipeSize))
+            {
+                DWORD error = GetLastError();
+                CloseHandle(read);
+                CloseHandle(write);
+                HeapFree(GetProcessHeap(), 0, line);
+                return TOOL_FAIL("Could not create a pipe (error %lu)", error);
+            }
+            SetHandleInformation(feed, HANDLE_FLAG_INHERIT, 0);
+        }
+        else
+        {
+            input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr);
+        }
 
         // Handles are named one by one, so other processes being started at the same time don't catch this pipe
         HANDLE inherited[2] = { write, input };
@@ -193,6 +213,8 @@ namespace Tool
         if (!started)
         {
             CloseHandle(read);
+            if (feed != nullptr)
+                CloseHandle(feed);
             return TOOL_FAIL("Could not start %.64s (error %lu)", arguments[0], error);
         }
 
@@ -208,8 +230,40 @@ namespace Tool
 
         process->handle = (u64)information.hProcess;
         process->output = (u64)read;
+        process->input = (u64)feed;
         process->group = (u64)job;
         return true;
+    }
+
+    b8 ProcessWrite(Process* process, const void* source, u64 size)
+    {
+        if (process->input == 0)
+            return TOOL_FAIL("The program's input isn't piped, or was closed");
+
+        const u8* at = (const u8*)source;
+        while (size > 0)
+        {
+            DWORD part = size > 0x40000000 ? 0x40000000 : (DWORD)size;
+            DWORD written = 0;
+            if (!WriteFile((HANDLE)process->input, at, part, &written, nullptr))
+            {
+                // The program's end, or its closing its input, seen from a pipe
+                DWORD error = GetLastError();
+                if (error == ERROR_NO_DATA || error == ERROR_BROKEN_PIPE)
+                    return TOOL_FAIL("The program stopped reading its input");
+                return TOOL_FAIL("Could not write to a process (error %lu)", error);
+            }
+            at += written;
+            size -= written;
+        }
+        return true;
+    }
+
+    void ProcessInputClose(Process* process)
+    {
+        if (process->input != 0)
+            CloseHandle((HANDLE)process->input);
+        process->input = 0;
     }
 
     b8 ProcessRead(Process* process, void* destination, u64 capacity, u64* outRead)
@@ -254,6 +308,7 @@ namespace Tool
 
     void ProcessClose(Process* process)
     {
+        ProcessInputClose(process);
         if (process->output != 0)
             CloseHandle((HANDLE)process->output);
         if (process->handle != 0)
@@ -271,7 +326,7 @@ namespace Tool
     // Stored in Process::output, as 0 means none
     static constexpr u64 DescriptorOffset = 1;
 
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory)
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped)
     {
         *process = {};
 
@@ -305,6 +360,26 @@ namespace Tool
         fcntl(status[0], F_SETFD, FD_CLOEXEC);
         fcntl(status[1], F_SETFD, FD_CLOEXEC);
 
+        // Its input, where piped: only this program holds the write end, so the program sees its end once closed here
+        i32 feed[2] = { -1, -1 };
+        if (inputPiped)
+        {
+            if (pipe(feed) != 0)
+            {
+                i32 error = errno;
+                close(output[0]);
+                close(output[1]);
+                close(status[0]);
+                close(status[1]);
+                free(list);
+                return TOOL_FAIL("Could not create a pipe: %s", strerror(error));
+            }
+            fcntl(feed[1], F_SETFD, FD_CLOEXEC);
+#if TOOL_APPLE
+            fcntl(feed[1], F_SETNOSIGPIPE, 1);
+#endif
+        }
+
         pid_t child = fork();
         if (child < 0)
         {
@@ -313,6 +388,11 @@ namespace Tool
             close(output[1]);
             close(status[0]);
             close(status[1]);
+            if (inputPiped)
+            {
+                close(feed[0]);
+                close(feed[1]);
+            }
             free(list);
             return TOOL_FAIL("Could not start %.64s: %s", arguments[0], strerror(error));
         }
@@ -322,8 +402,9 @@ namespace Tool
             // A group of its own, led by it, which what it starts joins. The parent sets it too, so it holds from
             // whichever runs first
             setpgid(0, 0);
-            i32 input = open("/dev/null", O_RDONLY);
+            i32 input = inputPiped ? feed[0] : open("/dev/null", O_RDONLY);
             dup2(input, 0);
+            close(input);
             dup2(output[1], 1);
             dup2(output[1], 2);
             close(output[1]);
@@ -340,6 +421,8 @@ namespace Tool
         setpgid(child, child);
         close(output[1]);
         close(status[1]);
+        if (inputPiped)
+            close(feed[0]);
         free(list);
 
         i32 error = 0;
@@ -349,13 +432,73 @@ namespace Tool
         if (got == (ssize_t)sizeof(error))
         {
             close(output[0]);
+            if (inputPiped)
+                close(feed[1]);
             waitpid(child, nullptr, 0);
             return TOOL_FAIL("Could not start %.64s: %s", arguments[0], strerror(error));
         }
 
         process->handle = (u64)child;
         process->output = (u64)output[0] + DescriptorOffset;
+        process->input = inputPiped ? (u64)feed[1] + DescriptorOffset : 0;
         return true;
+    }
+
+    b8 ProcessWrite(Process* process, const void* source, u64 size)
+    {
+        if (process->input == 0)
+            return TOOL_FAIL("The program's input isn't piped, or was closed");
+
+        // A write to a program that stopped reading raises SIGPIPE, which would end this program: held back on this thread
+        // and taken if raised, so only the write fails. Apple's pipe is told not to raise it at all.
+#if !TOOL_APPLE
+        sigset_t pipeSignal;
+        sigset_t before;
+        sigemptyset(&pipeSignal);
+        sigaddset(&pipeSignal, SIGPIPE);
+        sigset_t pending;
+        sigpending(&pending);
+        b8 pendingBefore = sigismember(&pending, SIGPIPE) == 1;
+        pthread_sigmask(SIG_BLOCK, &pipeSignal, &before);
+#endif
+
+        const u8* at = (const u8*)source;
+        i32 error = 0;
+        while (size > 0)
+        {
+            ssize_t written = write((i32)(process->input - DescriptorOffset), at, size);
+            if (written < 0)
+            {
+                if (errno == EINTR)
+                    continue;
+                error = errno;
+                break;
+            }
+            at += written;
+            size -= (u64)written;
+        }
+
+#if !TOOL_APPLE
+        if (error == EPIPE && !pendingBefore)
+        {
+            timespec none = {};
+            sigtimedwait(&pipeSignal, nullptr, &none);
+        }
+        pthread_sigmask(SIG_SETMASK, &before, nullptr);
+#endif
+
+        if (error == EPIPE)
+            return TOOL_FAIL("The program stopped reading its input");
+        if (error != 0)
+            return TOOL_FAIL("Could not write to a process: %s", strerror(error));
+        return true;
+    }
+
+    void ProcessInputClose(Process* process)
+    {
+        if (process->input != 0)
+            close((i32)(process->input - DescriptorOffset));
+        process->input = 0;
     }
 
     b8 ProcessRead(Process* process, void* destination, u64 capacity, u64* outRead)
@@ -402,6 +545,7 @@ namespace Tool
 
     void ProcessClose(Process* process)
     {
+        ProcessInputClose(process);
         if (process->output != 0)
             close((i32)(process->output - DescriptorOffset));
 
@@ -412,7 +556,7 @@ namespace Tool
 
     //- No processes
 
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory)
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped)
     {
         *process = {};
         return TOOL_FAIL("Programs can't be started here");
@@ -422,6 +566,15 @@ namespace Tool
     {
         *outRead = 0;
         return true;
+    }
+
+    b8 ProcessWrite(Process* process, const void* source, u64 size)
+    {
+        return TOOL_FAIL("Programs can't be started here");
+    }
+
+    void ProcessInputClose(Process* process)
+    {
     }
 
     b8 ProcessWait(Process* process, i32* outExitCode)
