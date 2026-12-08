@@ -1,5 +1,6 @@
 #include "process.h"
 #include "error.h"
+#include "utility.h"
 
 
 
@@ -20,6 +21,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 #endif
 
@@ -103,12 +106,106 @@ namespace Tool
         return fits;
     }
 
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped)
+    // How much of an environment entry is its name: up to its '=', past a first one, as Windows' own "=C:=C:\" has
+    static i32 EnvironmentNameSize(const wchar_t* entry)
+    {
+        i32 size = entry[0] == L'=' ? 1 : 0;
+        while (entry[size] != 0 && entry[size] != L'=')
+            size++;
+        return size;
+    }
+
+    // The environment block a program started with 'changes' gets, as ProcessStart says, or null where it can't be made,
+    // recorded as the error. Freed with HeapFree.
+    static wchar_t* EnvironmentMake(const c8* const* changes, u32 count)
+    {
+        // The changes, wide, one after another, each terminated
+        u64 changesSize = 0;
+        for (u32 i = 0; i < count; i++)
+        {
+            i32 size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, changes[i], -1, nullptr, 0);
+            if (size <= 1)
+            {
+                TOOL_FAIL("Unusable environment variable: %.64s", changes[i]);
+                return nullptr;
+            }
+            changesSize += (u64)size;
+        }
+        wchar_t* wide = (wchar_t*)HeapAlloc(GetProcessHeap(), 0, (changesSize + 1) * sizeof(wchar_t));
+        if (wide == nullptr)
+        {
+            TOOL_FAIL("Out of memory for an environment");
+            return nullptr;
+        }
+        u64 at = 0;
+        for (u32 i = 0; i < count; i++)
+            at += (u64)MultiByteToWideChar(CP_UTF8, 0, changes[i], -1, wide + at, (i32)(changesSize - at));
+
+        wchar_t* own = GetEnvironmentStringsW();
+        if (own == nullptr)
+        {
+            HeapFree(GetProcessHeap(), 0, wide);
+            TOOL_FAIL("Could not read the environment (error %lu)", GetLastError());
+            return nullptr;
+        }
+        u64 ownSize = 0;
+        while (own[ownSize] != 0)
+            ownSize += (u64)lstrlenW(own + ownSize) + 1;
+
+        // This program's own, but for the names changed, then what is set, ending in an empty entry
+        wchar_t* block = (wchar_t*)HeapAlloc(GetProcessHeap(), 0, (ownSize + changesSize + 2) * sizeof(wchar_t));
+        if (block == nullptr)
+        {
+            FreeEnvironmentStringsW(own);
+            HeapFree(GetProcessHeap(), 0, wide);
+            TOOL_FAIL("Out of memory for an environment");
+            return nullptr;
+        }
+        at = 0;
+        for (const wchar_t* entry = own; *entry != 0; entry += lstrlenW(entry) + 1)
+        {
+            b8 changed = false;
+            for (const wchar_t* change = wide; change < wide + changesSize && !changed; change += lstrlenW(change) + 1)
+                changed = CompareStringOrdinal(entry, EnvironmentNameSize(entry), change, EnvironmentNameSize(change), TRUE) == CSTR_EQUAL;
+            if (!changed)
+            {
+                u64 size = (u64)lstrlenW(entry) + 1;
+                CopyMemory(block + at, entry, size * sizeof(wchar_t));
+                at += size;
+            }
+        }
+        for (const wchar_t* change = wide; change < wide + changesSize; change += lstrlenW(change) + 1)
+        {
+            if (change[EnvironmentNameSize(change)] == L'=')
+            {
+                u64 size = (u64)lstrlenW(change) + 1;
+                CopyMemory(block + at, change, size * sizeof(wchar_t));
+                at += size;
+            }
+        }
+        block[at] = 0;
+        block[at + 1] = 0;
+
+        FreeEnvironmentStringsW(own);
+        HeapFree(GetProcessHeap(), 0, wide);
+        return block;
+    }
+
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped, const c8* const* environment, u32 environmentCount)
     {
         *process = {};
 
         if (argumentCount == 0)
             return TOOL_FAIL("No program to start");
+
+        wchar_t* block = nullptr;
+        if (environment != nullptr)
+        {
+            block = EnvironmentMake(environment, environmentCount);
+            if (block == nullptr)
+                return false;
+        }
+        TOOL_DEFER(if (block != nullptr) HeapFree(GetProcessHeap(), 0, block));
 
         wchar_t* line = (wchar_t*)HeapAlloc(GetProcessHeap(), 0, CommandLineCapacity * sizeof(wchar_t));
         if (line == nullptr)
@@ -197,7 +294,7 @@ namespace Tool
             startup.lpAttributeList = attributes;
 
             // Suspended until it is in its job, so nothing it starts escapes it
-            started = CreateProcessW(nullptr, line, nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+            started = CreateProcessW(nullptr, line, nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block,
                                      directory != nullptr ? wideDirectory : nullptr, &startup.StartupInfo, &information) != 0;
             DeleteProcThreadAttributeList(attributes);
         }
@@ -326,12 +423,58 @@ namespace Tool
     // Stored in Process::output, as 0 means none
     static constexpr u64 DescriptorOffset = 1;
 
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped)
+    // How much of an environment entry is its name: up to its '='
+    static u64 EnvironmentNameSize(const c8* entry)
+    {
+        const c8* equals = strchr(entry, '=');
+        return equals != nullptr ? (u64)(equals - entry) : strlen(entry);
+    }
+
+    // The environment a program started with 'changes' gets, as ProcessStart says, pointing into this program's and the
+    // changes, made before forking, as the child may only assign it. Null where it can't be made. Freed with free.
+    static c8** EnvironmentMake(const c8* const* changes, u32 count)
+    {
+        u64 own = 0;
+        while (environ[own] != nullptr)
+            own++;
+        c8** list = (c8**)malloc((own + count + 1) * sizeof(c8*));
+        if (list == nullptr)
+            return nullptr;
+
+        u64 at = 0;
+        for (u64 i = 0; i < own; i++)
+        {
+            b8 changed = false;
+            u64 size = EnvironmentNameSize(environ[i]);
+            for (u32 c = 0; c < count && !changed; c++)
+                changed = EnvironmentNameSize(changes[c]) == size && strncmp(environ[i], changes[c], size) == 0;
+            if (!changed)
+                list[at++] = environ[i];
+        }
+        for (u32 c = 0; c < count; c++)
+        {
+            if (changes[c][EnvironmentNameSize(changes[c])] == '=')
+                list[at++] = (c8*)changes[c];
+        }
+        list[at] = nullptr;
+        return list;
+    }
+
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped, const c8* const* environment, u32 environmentCount)
     {
         *process = {};
 
         if (argumentCount == 0)
             return TOOL_FAIL("No program to start");
+
+        c8** variables = nullptr;
+        if (environment != nullptr)
+        {
+            variables = EnvironmentMake(environment, environmentCount);
+            if (variables == nullptr)
+                return TOOL_FAIL("Out of memory for an environment");
+        }
+        TOOL_DEFER(free(variables));
 
         c8** list = (c8**)malloc(((u64)argumentCount + 1) * sizeof(c8*));
         if (list == nullptr)
@@ -409,6 +552,8 @@ namespace Tool
             dup2(output[1], 2);
             close(output[1]);
 
+            if (variables != nullptr)
+                environ = variables;
             if (directory == nullptr || chdir(directory) == 0)
                 execvp(list[0], list);
 
@@ -556,7 +701,7 @@ namespace Tool
 
     //- No processes
 
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped)
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory, b8 inputPiped, const c8* const* environment, u32 environmentCount)
     {
         *process = {};
         return TOOL_FAIL("Programs can't be started here");

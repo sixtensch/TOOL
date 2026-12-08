@@ -17,12 +17,12 @@ static const c8* shellRun = "-c";
 #endif
 
 // Runs a shell line to its end, collecting everything it prints. Returns its exit code.
-static i32 Run(const c8* line, c8* output, u64 capacity, const c8* directory = nullptr)
+static i32 Run(const c8* line, c8* output, u64 capacity, const c8* directory = nullptr, const c8* const* environment = nullptr, u32 environmentCount = 0)
 {
 	const c8* arguments[] = { shell, shellRun, line };
 
 	Process process = {};
-	TOOL_ASSERT(ProcessStart(&process, arguments, 3, directory));
+	TOOL_ASSERT(ProcessStart(&process, arguments, 3, directory, false, environment, environmentCount));
 
 	u64 used = 0;
 	for (;;)
@@ -77,6 +77,18 @@ void TestProcess()
 #endif
 	TOOL_ASSERT(strstr(output, folder) != nullptr);
 	TOOL_ASSERT(DirectoryDelete(folder));
+
+	// Its environment: a variable set reaches it, and one this program has, dropped, doesn't
+#if TOOL_WINDOWS
+	const c8* changes[] = { "TOOLTEST_SET=one", "os" }; // Windows' names ignore case
+	TOOL_ASSERT(Run("echo [%TOOLTEST_SET%] [%OS%]", output, sizeof(output), nullptr, changes, 2) == 0);
+	TOOL_ASSERT(strstr(output, "[one] [%OS%]") != nullptr);
+	TOOL_ASSERT(Run("echo [%OS%]", output, sizeof(output)) == 0 && strstr(output, "[%OS%]") == nullptr);
+#else
+	const c8* changes[] = { "TOOLTEST_SET=one", "HOME" };
+	TOOL_ASSERT(Run("echo \"[$TOOLTEST_SET] [${HOME-none}]\"", output, sizeof(output), nullptr, changes, 2) == 0);
+	TOOL_ASSERT(strstr(output, "[one] [none]") != nullptr);
+#endif
 
 	// A program that isn't there fails to start, and leaves nothing behind
 	const c8* missing[] = { "tooltest_no_such_program" };

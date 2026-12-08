@@ -76,8 +76,10 @@ namespace Tool
 
     // Start a program: arguments[0] is its path, or a name found through the system's search path. It runs in
     // 'directory', or in this program's working directory for null. 'inputPiped' gives it a standard input written by
-    // ProcessWrite. False if it could not be started.
-    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory = nullptr, b8 inputPiped = false);
+    // ProcessWrite. It gets this program's environment with 'environment's changes made, each "NAME=value" setting a
+    // variable and a bare "NAME" dropping it, names ignoring case on Windows as Windows does; null changes nothing. False
+    // if it could not be started.
+    b8 ProcessStart(Process* process, const c8* const* arguments, u32 argumentCount, const c8* directory = nullptr, b8 inputPiped = false, const c8* const* environment = nullptr, u32 environmentCount = 0);
 
     // Read what the program has printed, waiting for some if there is none yet. 'outRead' is 0 once it has ended and
     // everything was read. A program printing more than is read waits for it, so read until then before waiting.
