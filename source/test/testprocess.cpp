@@ -223,6 +223,19 @@ void TestProcess()
 	ThreadJoin(stopper);
 	TOOL_ASSERT(ProcessStopped(&stop));
 	TOOL_ASSERT(SecondsSince<f64>(stopping) < 20.0);
+
+	// Others running: one waiting on its input is found by its file's name, and a name nothing has isn't
+	TOOL_ASSERT(ProcessStart(&process, sorting, 1, nullptr, true));
+#if TOOL_WINDOWS
+	TOOL_ASSERT(ProcessRunning("SORT.exe"));
+#else
+	TOOL_ASSERT(ProcessRunning("sort"));
+#endif
+	ProcessInputClose(&process);
+	while (ProcessRead(&process, output, sizeof(output), &read) && read > 0) {}
+	TOOL_ASSERT(ProcessWait(&process, &code));
+	ProcessClose(&process);
+	TOOL_ASSERT(!ProcessRunning("tool-nothing-is-named-this"));
 #endif
 
 	printf("Process: passed\n");

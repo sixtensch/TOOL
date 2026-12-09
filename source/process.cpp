@@ -1,5 +1,6 @@
 #include "process.h"
 #include "error.h"
+#include "text.h"
 #include "utility.h"
 
 
@@ -8,10 +9,17 @@
 #if TOOL_WINDOWS
 
 #include <Windows.h>
+#include <TlHelp32.h>
 
 //~ Unix
 #elif TOOL_UNIX
 
+#if TOOL_APPLE
+#include <libproc.h>
+#else
+#include <dirent.h>
+#include <stdio.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -416,6 +424,25 @@ namespace Tool
         *process = {};
     }
 
+    b8 ProcessRunning(const c8* name)
+    {
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE)
+            return false;
+
+        PROCESSENTRY32W entry = {};
+        entry.dwSize = sizeof(entry);
+        b8 found = false;
+        for (BOOL more = Process32FirstW(snapshot, &entry); more && !found; more = Process32NextW(snapshot, &entry))
+        {
+            c8 file[MAX_PATH * 3];
+            if (WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, -1, file, sizeof(file), nullptr, nullptr) > 0)
+                found = S8EqualIgnoreCase(S8(file), S8(name));
+        }
+        CloseHandle(snapshot);
+        return found;
+    }
+
 #elif TOOL_UNIX && !TOOL_WEB
 
     //- Unix
@@ -697,6 +724,57 @@ namespace Tool
         *process = {};
     }
 
+    // Whether the file at 'path' is named 'name'
+    static b8 ProcessPathNamed(const c8* path, const c8* name)
+    {
+        const c8* slash = strrchr(path, '/');
+        return strcmp(slash != nullptr ? slash + 1 : path, name) == 0;
+    }
+
+    b8 ProcessRunning(const c8* name)
+    {
+#if TOOL_APPLE
+        i32 most = proc_listallpids(nullptr, 0);
+        if (most <= 0)
+            return false;
+        most += 64; // Room for those started since
+        pid_t* pids = (pid_t*)malloc((u64)most * sizeof(pid_t));
+        if (pids == nullptr)
+            return false;
+        i32 count = proc_listallpids(pids, most * (i32)sizeof(pid_t));
+        b8 found = false;
+        for (i32 i = 0; i < count && !found; i++)
+        {
+            c8 path[PROC_PIDPATHINFO_MAXSIZE];
+            if (proc_pidpath(pids[i], path, sizeof(path)) > 0)
+                found = ProcessPathNamed(path, name);
+        }
+        free(pids);
+        return found;
+#else
+        // Each program's /proc/<pid>/exe links to its file, readable for this user's own
+        DIR* directory = opendir("/proc");
+        if (directory == nullptr)
+            return false;
+        b8 found = false;
+        for (dirent* entry = readdir(directory); entry != nullptr && !found; entry = readdir(directory))
+        {
+            if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
+                continue;
+            c8 link[sizeof(entry->d_name) + 16];
+            snprintf(link, sizeof(link), "/proc/%s/exe", entry->d_name);
+            c8 path[4096];
+            ssize_t size = readlink(link, path, sizeof(path) - 1);
+            if (size <= 0)
+                continue;
+            path[size] = '\0';
+            found = ProcessPathNamed(path, name);
+        }
+        closedir(directory);
+        return found;
+#endif
+    }
+
 #else
 
     //- No processes
@@ -734,6 +812,11 @@ namespace Tool
     void ProcessClose(Process* process)
     {
         *process = {};
+    }
+
+    b8 ProcessRunning(const c8* name)
+    {
+        return false;
     }
 
 #endif

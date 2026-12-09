@@ -115,6 +115,13 @@ namespace Tool
     void ProcessStopNow(ProcessStop* stop);
 
     b8 ProcessStopped(ProcessStop* stop); // Whether ProcessStopNow was called. Any thread
+
+    //~ Others running
+
+    // Whether a program whose file is named 'name', as "Code.exe", runs among those this one may see: compared ignoring
+    // ASCII case on Windows and exactly elsewhere, where a program's file is the one its link resolves to. False where
+    // none does, or they can't be listed, as on the web.
+    b8 ProcessRunning(const c8* name);
 }
 
 #endif //_TOOL_PROCESS_H
