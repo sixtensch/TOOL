@@ -236,6 +236,9 @@ void TestProcess()
 	TOOL_ASSERT(ProcessWait(&process, &code));
 	ProcessClose(&process);
 	TOOL_ASSERT(!ProcessRunning("tool-nothing-is-named-this"));
+
+	// This program's own id, the same each time
+	TOOL_ASSERT(ProcessCurrentId() != 0 && ProcessCurrentId() == ProcessCurrentId());
 #endif
 
 	printf("Process: passed\n");

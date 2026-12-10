@@ -122,6 +122,8 @@ namespace Tool
     // ASCII case on Windows and exactly elsewhere, where a program's file is the one its link resolves to. False where
     // none does, or they can't be listed, as on the web.
     b8 ProcessRunning(const c8* name);
+
+    u32 ProcessCurrentId(); // This program's id, as the system numbers processes; 0 where there are none, as on the web
 }
 
 #endif //_TOOL_PROCESS_H

@@ -424,6 +424,11 @@ namespace Tool
         *process = {};
     }
 
+    u32 ProcessCurrentId()
+    {
+        return GetCurrentProcessId();
+    }
+
     b8 ProcessRunning(const c8* name)
     {
         HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -731,6 +736,11 @@ namespace Tool
         return strcmp(slash != nullptr ? slash + 1 : path, name) == 0;
     }
 
+    u32 ProcessCurrentId()
+    {
+        return (u32)getpid();
+    }
+
     b8 ProcessRunning(const c8* name)
     {
 #if TOOL_APPLE
@@ -812,6 +822,11 @@ namespace Tool
     void ProcessClose(Process* process)
     {
         *process = {};
+    }
+
+    u32 ProcessCurrentId()
+    {
+        return 0;
     }
 
     b8 ProcessRunning(const c8* name)
