@@ -74,7 +74,7 @@ namespace Tool
     q4 Q4FromTo(v3 from, v3 to);
     q4 Q4Direction(v3 direction, v3 up = { 0.0f, 1.0f, 0.0f });
     q4 Q4Deconstruct(const m4& matrix);
-    q4 Q4Slerp(q4 from, q4 to, f32 t);
+    q4 Q4Slerp(q4 from, q4 to, f32 t); // At an even pace, the shorter way round; t 0 gives from, 1 the same rotation as to
     
     m4 Q4GetMatrix(q4 quaternion);
     m4 Q4GetMatrixNonNormal(q4 quaternion);

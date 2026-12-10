@@ -185,7 +185,18 @@ namespace Tool
     
     q4 Q4Slerp(q4 from, q4 to, f32 t)
     {
+        // q and -q are one rotation: the one nearer 'from' turns the shorter way round
         f32 dot = from.vec * to.vec;
+        if (dot < 0.0f)
+        {
+            to = to * -1.0f;
+            dot = -dot;
+        }
+
+        // Nearly the same, the angle's sine is too small to divide by, and a straight line between them is as good
+        if (dot > 0.9995f)
+            return Q4Normalize(from * (1.0f - t) + to * t);
+
         f32 theta = F32Acos(dot);
         f32 invSine = 1.0f / F32Sin(theta);
         return from * (F32Sin(theta * (1 - t)) * invSine) + to * (F32Sin(theta * t) * invSine);

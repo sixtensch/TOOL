@@ -57,8 +57,36 @@ static void TestEuler()
 
 
 
+static void TestSlerp()
+{
+	const v3 up = { 0.0f, 0.0f, 1.0f };
+	q4 from = Q4Axis(up, 0.2f);
+	q4 to = Q4Axis(up, 1.4f);
+
+	// The ends, and the middle at half the angle
+	TOOL_ASSERT(SameRotation(Q4Slerp(from, to, 0.0f), from, 1e-5f));
+	TOOL_ASSERT(SameRotation(Q4Slerp(from, to, 1.0f), to, 1e-5f));
+	TOOL_ASSERT(SameRotation(Q4Slerp(from, to, 0.5f), Q4Axis(up, 0.8f), 1e-5f));
+
+	// Equal, or nearly, gives the same rotation rather than nothing a number can hold
+	q4 same = Q4Slerp(from, from, 0.3f);
+	TOOL_ASSERT(same.x == same.x && same.w == same.w && SameRotation(same, from, 1e-5f));
+	q4 near = Q4Slerp(from, Q4Axis(up, 0.2001f), 0.5f);
+	TOOL_ASSERT(near.w == near.w && SameRotation(near, Q4Axis(up, 0.20005f), 1e-5f));
+
+	// The shorter way round: the same rotation written with the other sign turns nowhere, and 350 degrees from 0 goes back
+	// 10 rather than on 350
+	q4 flipped = to * -1.0f;
+	TOOL_ASSERT(SameRotation(Q4Slerp(to, flipped, 0.5f), to, 1e-5f));
+	q4 back = Q4Slerp(Q4Axis(up, 0.0f), Q4Axis(up, F32_PI * 2.0f * 350.0f / 360.0f), 0.5f);
+	TOOL_ASSERT(SameRotation(back, Q4Axis(up, -F32_PI * 2.0f * 5.0f / 360.0f), 1e-5f));
+}
+
+
+
 void TestQuaternion()
 {
 	TestEuler();
+	TestSlerp();
 	printf("Quaternion: passed\n");
 }
