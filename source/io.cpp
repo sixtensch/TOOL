@@ -502,7 +502,7 @@ namespace Tool
         return info->directory ? DirectoryDelete(path, timeout) : FileDelete(path, timeout);
     }
 
-    b8 PathExecutableDirectory(c8* outPath, u32 capacity)
+    b8 PathExecutable(c8* outPath, u32 capacity)
     {
         WidePath wide;
         DWORD length = GetModuleFileNameW(nullptr, wide.text, PathCapacity);
@@ -517,11 +517,22 @@ namespace Tool
         if (WideCharToMultiByte(CP_UTF8, 0, start, -1, outPath, (i32)capacity, nullptr, nullptr) == 0)
             return TOOL_FAIL_WINDOWS();
 
-        c8* lastSeparator = nullptr;
         for (c8* c = outPath; *c != 0; c++)
         {
             if (*c == '\\')
                 *c = '/';
+        }
+        return true;
+    }
+
+    b8 PathExecutableDirectory(c8* outPath, u32 capacity)
+    {
+        if (!PathExecutable(outPath, capacity))
+            return false;
+
+        c8* lastSeparator = nullptr;
+        for (c8* c = outPath; *c != 0; c++)
+        {
             if (*c == '/')
                 lastSeparator = c;
         }
@@ -1272,6 +1283,26 @@ namespace Tool
         return FileDelete(path, timeout);
     }
 
+    b8 PathExecutable(c8* outPath, u32 capacity)
+    {
+#if TOOL_WEB
+        (void)outPath;
+        (void)capacity;
+        return TOOL_FAIL("A program on the web has no file.");
+#elif TOOL_LINUX
+        ssize_t length = readlink("/proc/self/exe", outPath, capacity);
+        if (length < 0)
+            return TOOL_FAIL_ERRNO();
+        if ((u64)length >= capacity)
+            return TOOL_FAIL("The buffer is too small for the path.");
+
+        outPath[length] = 0;
+        return true;
+#else
+#error "No executable path for this platform"
+#endif
+    }
+
     b8 PathExecutableDirectory(c8* outPath, u32 capacity)
     {
 #if TOOL_WEB
@@ -1281,14 +1312,10 @@ namespace Tool
         outPath[0] = '/';
         outPath[1] = 0;
         return true;
-#elif TOOL_LINUX
-        ssize_t length = readlink("/proc/self/exe", outPath, capacity);
-        if (length < 0)
-            return TOOL_FAIL_ERRNO();
-        if ((u64)length >= capacity)
-            return TOOL_FAIL("The buffer is too small for the path.");
+#else
+        if (!PathExecutable(outPath, capacity))
+            return false;
 
-        outPath[length] = 0;
         c8* lastSeparator = strrchr(outPath, '/');
         if (lastSeparator == outPath)
             lastSeparator[1] = 0; // The root keeps its '/'
@@ -1296,8 +1323,6 @@ namespace Tool
             *lastSeparator = 0;
 
         return true;
-#else
-#error "No executable path for this platform"
 #endif
     }
 

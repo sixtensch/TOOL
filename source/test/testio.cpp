@@ -158,6 +158,18 @@ static void TestPaths()
 	TOOL_ASSERT(length == 1 || executable[length - 1] != '/');
 	TOOL_ASSERT(!PathExecutableDirectory(executable, 2));
 
+	// The executable's own file is in that directory, where it has one.
+	c8 program[4096];
+#if TOOL_WEB
+	TOOL_ASSERT(!PathExecutable(program, sizeof(program)));
+#else
+	TOOL_ASSERT(PathExecutable(program, sizeof(program)) && PathExecutableDirectory(executable, sizeof(executable)));
+	length = strlen(executable);
+	TOOL_ASSERT(FileExists(program) && strchr(program, '\\') == nullptr);
+	TOOL_ASSERT(strncmp(program, executable, length) == 0 && (program[length] == '/' || length == 1));
+	TOOL_ASSERT(!PathExecutable(program, 2));
+#endif
+
 	// The user's data directory is absolute, with '/' separators and no trailing one.
 	c8 userData[4096];
 	TOOL_ASSERT(PathUserData(userData, sizeof(userData)));

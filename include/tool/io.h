@@ -149,6 +149,9 @@ namespace Tool
 	// each path it deletes.
 	b8 DirectoryDeleteTree(const c8* path, u32 timeout = fileRetryTimeout);
 
+	// The running executable's own file. False on the web, where there is none.
+	b8 PathExecutable(c8* outPath, u32 capacity);
+
 	// The directory holding the running executable, without a trailing '/'. "/" on the web.
 	b8 PathExecutableDirectory(c8* outPath, u32 capacity);
 
