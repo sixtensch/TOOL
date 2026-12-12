@@ -7,7 +7,7 @@
 //
 // The foundation every other header includes: what the target is and can do, the options a program sets, the
 // limits of each integer type, and the short type names used throughout (i8 to i64, u8 to u64, f32, f64, b8, b32,
-// c8, c16, c32).
+// c8, c16, c32), with the memory functions beneath every other header and a little-endian read.
 
 
 
@@ -296,6 +296,25 @@ namespace Tool
     void Zero(void* destination, u64 size);
     void Zero(void* destination, u64 count, u64 size);
     b8 MemoryEqual(const void* a, const void* b, u64 size); // Bytewise
+
+    //~ Byte order
+
+    inline u32 U32ReadLittleEndian(const void* bytes); // Four bytes at any alignment, least significant first
+
+}
+
+
+
+//- Implementation
+
+namespace Tool
+{
+
+    inline u32 U32ReadLittleEndian(const void* bytes)
+    {
+        const u8* at = (const u8*)bytes;
+        return (u32)at[0] | ((u32)at[1] << 8) | ((u32)at[2] << 16) | ((u32)at[3] << 24);
+    }
 
 }
 

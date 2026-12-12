@@ -422,6 +422,10 @@ static void TestMemory()
 	TOOL_ASSERT(MemoryEqual(same, bytes, sizeof(bytes)) && MemoryEqual(nullptr, nullptr, 0));
 	same[7] = 0;
 	TOOL_ASSERT(!MemoryEqual(same, bytes, sizeof(bytes)) && MemoryEqual(same, bytes, 7));
+
+	const u8 ordered[] = { 0x00, 0x78, 0x56, 0x34, 0x12, 0xFF };
+	TOOL_ASSERT(U32ReadLittleEndian(ordered + 1) == 0x12345678u);
+	TOOL_ASSERT(U32ReadLittleEndian(ordered + 2) == 0xFF123456u);
 }
 
 

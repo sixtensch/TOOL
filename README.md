@@ -14,7 +14,7 @@ Goals:
 
 | Header | What it holds |
 | --- | --- |
-| `basics.h` | Fixed-width types (`i32`, `u64`, `f32`, `b8`, `c8`, ...), limits, platform defines |
+| `basics.h` | Fixed-width types (`i32`, `u64`, `f32`, `b8`, `c8`, ...), limits, platform defines, `Copy`, `Fill`, `Zero`, `MemoryEqual` and `U32ReadLittleEndian` |
 | `memory.h` | Allocators: heap, pages, chunked `Arena` with arrays growing on it, `FixedArena` over a buffer, `ContiguousArena`, `MagicCircular` ring buffer; `Copy`, `Fill`, `Zero` and `MemoryEqual` are in `basics.h` |
 | `text.h` | `s8` string views, slicing, searching, number parsing, UTF-8/UTF-16, bounded C strings, a growable string builder |
 | `format.h` | Opt-in `std::format`-syntax formatting, checked at compile time, with captures for deferred rendering |
