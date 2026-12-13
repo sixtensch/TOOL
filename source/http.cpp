@@ -1,5 +1,6 @@
 #include "http.h"
 #include "error.h"
+#include "io.h"
 #include "random.h"
 #include "temporal.h"
 
@@ -568,6 +569,9 @@ namespace Tool
 	// ms a closing connection waits for the other end
 	static constexpr u32 HttpClosingTimeout = 2000;
 
+	// Bytes of a file's body read at a time, as the connection takes what came before
+	static constexpr u64 HttpFilePiece = 64 * 1024;
+
 	// Kept for the next connection once closed, buffers included
 	struct HttpConnection
 	{
@@ -581,6 +585,8 @@ namespace Tool
 		HttpBuffer output;
 		u64 outputSent;
 		b8 closeAfterWrite;
+		File file;     // The body still being read from, by HttpRespondFile
+		u64 fileLeft;  // Its bytes not yet read into 'output'
 
 		// The request being read or held
 		b8 continueSent;
@@ -603,8 +609,18 @@ namespace Tool
 		HttpConnection* connections[TOOL_HTTP_CONNECTION_MAX];
 	};
 
+	// The file a response is read from, closed once it's all read or the connection goes
+	static void ServerFileClose(HttpConnection* connection)
+	{
+		if (connection->file != 0)
+			FileClose(connection->file);
+		connection->file = 0;
+		connection->fileLeft = 0;
+	}
+
 	static void ServerCloseConnection(HttpConnection* connection)
 	{
+		ServerFileClose(connection);
 		SocketClose(connection->socket);
 		connection->socket = 0;
 		connection->state = HttpConnectionStateFree;
@@ -613,16 +629,22 @@ namespace Tool
 		connection->output.size = 0;
 	}
 
-	// Queues a response. False if out of memory, the connection then closed.
-	static b8 ServerWrite(HttpServerData* server, HttpConnection* connection, u32 status, s8 contentType, s8 body, const HttpHeader* headers, u32 headerCount, b8 close)
+	// RFC 9110 6.4.1: no body, nor a length, for these
+	static b8 HttpStatusBodyless(u32 status)
+	{
+		return status < 200 || status == 204 || status == 304;
+	}
+
+	// Queues a response, 'length' its body's whole length, of which 'body' is the start or all. False if out of memory,
+	// the connection then closed.
+	static b8 ServerWrite(HttpServerData* server, HttpConnection* connection, u32 status, s8 contentType, s8 body, u64 length, const HttpHeader* headers, u32 headerCount, b8 close)
 	{
 		MemoryAllocator allocator = server->allocator;
 		HttpBuffer* out = &connection->output;
 		out->size = 0;
 		connection->outputSent = 0;
 
-		// RFC 9110 6.4.1: no body, nor a length, for these
-		b8 bodyless = status < 200 || status == 204 || status == 304;
+		b8 bodyless = HttpStatusBodyless(status);
 		b8 sendBody = !bodyless && connection->method != HttpMethodHead;
 
 		b8 ok = BufferAppend(out, S8("HTTP/1.1 "), allocator) && BufferAppendNumber(out, status, allocator);
@@ -630,7 +652,7 @@ namespace Tool
 		if (contentType.size > 0)
 			ok = ok && BufferAppend(out, S8("Content-Type: "), allocator) && BufferAppend(out, contentType, allocator) && BufferAppend(out, S8("\r\n"), allocator);
 		if (!bodyless)
-			ok = ok && BufferAppend(out, S8("Content-Length: "), allocator) && BufferAppendNumber(out, body.size, allocator) && BufferAppend(out, S8("\r\n"), allocator);
+			ok = ok && BufferAppend(out, S8("Content-Length: "), allocator) && BufferAppendNumber(out, length, allocator) && BufferAppend(out, S8("\r\n"), allocator);
 		if (close)
 			ok = ok && BufferAppend(out, S8("Connection: close\r\n"), allocator);
 		ok = ok && BufferAppendHeaders(out, headers, headerCount, allocator) && BufferAppend(out, S8("\r\n"), allocator);
@@ -653,7 +675,7 @@ namespace Tool
 	static void ServerRefuse(HttpServerData* server, HttpConnection* connection, u32 status)
 	{
 		connection->method = HttpMethodNone;
-		ServerWrite(server, connection, status, S8("text/plain"), HttpStatusText(status), nullptr, 0, true);
+		ServerWrite(server, connection, status, S8("text/plain"), HttpStatusText(status), HttpStatusText(status).size, nullptr, 0, true);
 	}
 
 	static void ServerParse(HttpServerData* server, HttpConnection* connection);
@@ -662,8 +684,27 @@ namespace Tool
 	static void ServerSend(HttpServerData* server, HttpConnection* connection)
 	{
 		HttpBuffer* out = &connection->output;
-		while (connection->outputSent < out->size)
+		while (connection->outputSent < out->size || connection->fileLeft > 0)
 		{
+			// The next piece of a file's body, once what came before is out
+			if (connection->outputSent == out->size)
+			{
+				u64 piece = connection->fileLeft < HttpFilePiece ? connection->fileLeft : HttpFilePiece;
+				u64 read = 0;
+				if (!BufferReserve(out, piece, server->allocator) || !FileRead(connection->file, out->data, piece, &read) || read != piece)
+				{
+					if (read != piece)
+						TOOL_FAIL("A file being served came out shorter than its length");
+					ServerCloseConnection(connection);
+					return;
+				}
+				out->size = piece;
+				connection->outputSent = 0;
+				connection->fileLeft -= piece;
+				if (connection->fileLeft == 0)
+					ServerFileClose(connection);
+			}
+
 			u64 sent;
 			if (!TcpSend(connection->socket, out->data + connection->outputSent, out->size - connection->outputSent, &sent))
 			{
@@ -1084,8 +1125,37 @@ namespace Tool
 		if (connection == nullptr)
 			return;
 
-		if (ServerWrite(data, connection, status, contentType, body, headers, headerCount, !connection->keepAlive))
+		if (ServerWrite(data, connection, status, contentType, body, body.size, headers, headerCount, !connection->keepAlive))
 			ServerSend(data, connection);
+	}
+
+	b8 HttpRespondFile(HttpServer* server, const HttpRequest* request, u32 status, s8 contentType, const c8* path, const HttpHeader* headers, u32 headerCount)
+	{
+		HttpServerData* data = (HttpServerData*)server->handle;
+		HttpConnection* connection = ServerHeld(data, request);
+		if (connection == nullptr)
+			return true;
+
+		File file;
+		if (!FileOpen(&file, path, OpenModeRead, OpenFlagsShareRead, 0))
+			return false;
+		u64 length = FileSize(file);
+		if (!ServerWrite(data, connection, status, contentType, {}, length, headers, headerCount, !connection->keepAlive))
+		{
+			FileClose(file);
+			return true;
+		}
+
+		// HEAD and bodyless statuses send the head alone
+		if (HttpStatusBodyless(status) || connection->method == HttpMethodHead || length == 0)
+			FileClose(file);
+		else
+		{
+			connection->file = file;
+			connection->fileLeft = length;
+		}
+		ServerSend(data, connection);
+		return true;
 	}
 
 	b8 HttpServerLocalAddress(HttpServer* server, Address* outAddress)
@@ -1110,6 +1180,7 @@ namespace Tool
 			HttpConnection* connection = data->connections[i];
 			if (connection == nullptr)
 				continue;
+			ServerFileClose(connection);
 			SocketClose(connection->socket);
 			BufferFree(&connection->input, data->allocator);
 			BufferFree(&connection->output, data->allocator);

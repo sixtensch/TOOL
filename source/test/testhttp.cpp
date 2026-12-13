@@ -55,11 +55,20 @@ static void TestUrls()
 
 //~ Loopback
 
-// Echoes the body, with the path and query as headers. "/missing" gets 404, "/empty" 204.
+static const c8* const servedFile = "tooltest_http_served.bin";
+
+// Echoes the body, with the path and query as headers. "/missing" gets 404, "/empty" 204, "/file" the served file or
+// 404 without it.
 static void Answer(HttpServer* server, const HttpRequest* request)
 {
 	if (S8Equal(request->path, S8("/missing")))
 		return HttpRespond(server, request, 404, S8("text/plain"), S8("Nope"));
+	if (S8Equal(request->path, S8("/file")))
+	{
+		if (!HttpRespondFile(server, request, 200, S8("application/octet-stream"), servedFile))
+			HttpRespond(server, request, 404, S8("text/plain"), S8("No file"));
+		return;
+	}
 	if (S8Equal(request->path, S8("/empty")))
 		return HttpRespond(server, request, 204, {}, {});
 
@@ -123,6 +132,29 @@ static void TestExchange(AddressFamily family)
 	TOOL_ASSERT(Pump(&server, &client) == HttpClientStateDone, "%s", ErrorMessage());
 	TOOL_ASSERT(client.status == 200 && client.body.size == size && memcmp(client.body.str, data, size) == 0);
 	HttpClientClose(&client);
+
+	// A file served in pieces, twice on one server so the pieces' buffer is used again; its length alone for HEAD; 404
+	// once it's gone
+	TOOL_ASSERT(FileWriteAll(servedFile, data, size + 12345));
+	snprintf(url, sizeof(url), "%s/file", base);
+	for (u32 i = 0; i < 2; i++)
+	{
+		TOOL_ASSERT(HttpClientSend(&client, HttpMethodGet, S8(url), {}, Allocator()));
+		TOOL_ASSERT(Pump(&server, &client) == HttpClientStateDone, "%s", ErrorMessage());
+		TOOL_ASSERT(client.status == 200 && client.body.size == size + 12345 && memcmp(client.body.str, data, size + 12345) == 0);
+		HttpClientClose(&client);
+	}
+	TOOL_ASSERT(HttpClientSend(&client, HttpMethodHead, S8(url), {}, Allocator()));
+	TOOL_ASSERT(Pump(&server, &client) == HttpClientStateDone && client.status == 200 && client.body.size == 0);
+	c8 length[32];
+	snprintf(length, sizeof(length), "%llu", (unsigned long long)(size + 12345));
+	TOOL_ASSERT(S8Equal(HttpHeaderFind(client.headers, client.headerCount, S8("Content-Length")), S8(length)));
+	HttpClientClose(&client);
+	TOOL_ASSERT(FileDelete(servedFile));
+	TOOL_ASSERT(HttpClientSend(&client, HttpMethodGet, S8(url), {}, Allocator()));
+	TOOL_ASSERT(Pump(&server, &client) == HttpClientStateDone && client.status == 404 && S8Equal(client.body, S8("No file")));
+	HttpClientClose(&client);
+	snprintf(url, sizeof(url), "%s/echo", base);
 
 	// Too large for the server: refused from the head, the body drained
 	TOOL_ASSERT(HttpClientSend(&client, HttpMethodPut, S8(url), { (c8*)data, 4 << 20 }, Allocator()));

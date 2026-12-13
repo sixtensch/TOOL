@@ -183,6 +183,11 @@ namespace Tool
 	// empty for none. Requests whose connection is gone are dropped silently.
 	void HttpRespond(HttpServer* server, const HttpRequest* request, u32 status, s8 contentType, s8 body, const HttpHeader* headers = nullptr, u32 headerCount = 0);
 
+	// As HttpRespond, the body a file's contents read in pieces as the connection takes them, so a large one is never
+	// held whole. Tries the file once; false if it can't be opened, recorded, the request still held for another answer.
+	// A file shorter by the time it's read closes the connection.
+	b8 HttpRespondFile(HttpServer* server, const HttpRequest* request, u32 status, s8 contentType, const c8* path, const HttpHeader* headers = nullptr, u32 headerCount = 0);
+
 	b8 HttpServerLocalAddress(HttpServer* server, Address* outAddress); // Tells the port picked for port 0
 	void HttpServerClose(HttpServer* server);
 
