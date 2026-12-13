@@ -89,6 +89,13 @@ static void TestFiles()
 	TOOL_ASSERT(!FileExists("tooltest_io/a/whole.bin.tmp"));
 	TOOL_ASSERT(!FileReadAll("tooltest_io/a/missing", &all, &allSize, Allocator()) && all == nullptr);
 
+	// Not durable, the same once read back, replacing as one step all the same
+	TOOL_ASSERT(FileWriteAll("tooltest_io/a/quick.bin", "quick", 5, fileRetryTimeout, false));
+	TOOL_ASSERT(FileReadAll("tooltest_io/a/quick.bin", &all, &allSize, Allocator()));
+	TOOL_ASSERT(allSize == 5 && memcmp(all, "quick", 6) == 0);
+	AllocatorDealloc(Allocator(), all);
+	TOOL_ASSERT(!FileExists("tooltest_io/a/quick.bin.tmp"));
+
 	// Written only where it differs: the same bytes leave the file and its time of change alone, past one chunk too
 	const u64 longSize = 40 * 1024;
 	u8* longData = (u8*)AllocatorAlloc(Allocator(), longSize);

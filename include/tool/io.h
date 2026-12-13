@@ -125,7 +125,9 @@ namespace Tool
 
 	// Writes a file in full. It goes to a temporary file first, which then replaces the file, so a crash or power
 	// loss leaves either the old contents or the new, never part of either. 'timeout' covers both steps together.
-	b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout = fileRetryTimeout);
+	// Not 'durable', it doesn't wait for the disk before replacing, often milliseconds sooner: a crash still leaves old
+	// or new, but a power loss can leave the file empty or cut short, for what can be made again.
+	b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout = fileRetryTimeout, b8 durable = true);
 
 	// As FileWriteAll, unless the file already holds exactly 'data': then it is left as it is, its time of change too,
 	// so what watches it or builds from it sees nothing new.

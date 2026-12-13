@@ -2211,7 +2211,7 @@ namespace Tool
         return true;
     }
 
-    b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout)
+    b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout, b8 durable)
     {
         c8 temporary[PathCapacity];
         if (!PathCopy(temporary, path, ".tmp"))
@@ -2222,8 +2222,8 @@ namespace Tool
         if (!FileOpen(&file, temporary, OpenModeNewOrOverwrite, 0, timeout))
             return false;
 
-        // On disk before it replaces anything
-        b8 success = FileWrite(file, data, size) && FileFlush(file);
+        // On disk before it replaces anything, where durable
+        b8 success = FileWrite(file, data, size) && (!durable || FileFlush(file));
         FileClose(file);
 
         if (success)
