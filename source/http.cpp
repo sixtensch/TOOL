@@ -691,10 +691,11 @@ namespace Tool
 			{
 				u64 piece = connection->fileLeft < HttpFilePiece ? connection->fileLeft : HttpFilePiece;
 				u64 read = 0;
-				if (!BufferReserve(out, piece, server->allocator) || !FileRead(connection->file, out->data, piece, &read) || read != piece)
+				b8 filled = BufferReserve(out, piece, server->allocator) && FileRead(connection->file, out->data, piece, &read);
+				if (filled && read != piece)
+					filled = TOOL_FAIL("A file being served came out shorter than its length");
+				if (!filled)
 				{
-					if (read != piece)
-						TOOL_FAIL("A file being served came out shorter than its length");
 					ServerCloseConnection(connection);
 					return;
 				}
