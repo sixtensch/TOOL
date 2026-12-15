@@ -2211,6 +2211,21 @@ namespace Tool
         return true;
     }
 
+    // Ends a whole-file write to 'temporary', open as 'file': moves it over 'path' where 'written', and deletes it otherwise
+    // or where that fails. Whether 'path' now holds what was written
+    static b8 FileReplaceEnd(File file, const c8* temporary, const c8* path, b8 written, Timepoint start, u32 timeout)
+    {
+        FileClose(file);
+
+        if (written)
+            written = FileMove(temporary, path, TimeoutRemaining(start, timeout));
+
+        if (!written)
+            FileDelete(temporary, TimeoutRemaining(start, timeout));
+
+        return written;
+    }
+
     b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout, b8 durable)
     {
         c8 temporary[PathCapacity];
@@ -2223,16 +2238,8 @@ namespace Tool
             return false;
 
         // On disk before it replaces anything, where durable
-        b8 success = FileWrite(file, data, size) && (!durable || FileFlush(file));
-        FileClose(file);
-
-        if (success)
-            success = FileMove(temporary, path, TimeoutRemaining(start, timeout));
-
-        if (!success)
-            FileDelete(temporary, TimeoutRemaining(start, timeout));
-
-        return success;
+        b8 written = FileWrite(file, data, size) && (!durable || FileFlush(file));
+        return FileReplaceEnd(file, temporary, path, written, start, timeout);
     }
 
     // Whether the file at 'path' holds exactly 'data'. False for anything it can't read, which a write then tries
@@ -2264,9 +2271,9 @@ namespace Tool
         return FileHolds(path, data, size) || FileWriteAll(path, data, size, timeout);
     }
 
-    // Whether the open file 'from' and the file at 'to' hold the same bytes, 'from' then back at its start. False for
-    // anything it can't read, which a copy then tries
-    static b8 FileMatches(File from, const c8* to)
+    // Whether the open file 'from', read on from where it is, and the file at 'to' hold the same bytes, compared in the two
+    // halves of 'buffer'. False for anything it can't read, which a copy then tries
+    static b8 FileMatches(File from, const c8* to, u8* buffer, u64 capacity)
     {
         PathInfo info = {};
         u64 size = FileSize(from);
@@ -2277,19 +2284,19 @@ namespace Tool
         if (!FileOpen(&file, to, OpenModeRead, OpenFlagsShareRead, 0))
             return false;
 
-        u8 mine[16 * 1024];
-        u8 theirs[16 * 1024];
+        u64 half = capacity / 2;
+        u8* theirs = buffer + half;
         b8 same = FileSize(file) == size;
         for (u64 at = 0; same && at < size;)
         {
-            u64 want = size - at < sizeof(mine) ? size - at : sizeof(mine);
+            u64 want = size - at < half ? size - at : half;
             u64 read = 0;
             u64 readTheirs = 0;
-            same = FileRead(from, mine, want, &read) && read == want && FileRead(file, theirs, want, &readTheirs) && readTheirs == want && MemoryEqual(mine, theirs, want);
+            same = FileRead(from, buffer, want, &read) && read == want && FileRead(file, theirs, want, &readTheirs) && readTheirs == want && MemoryEqual(buffer, theirs, want);
             at += want;
         }
         FileClose(file);
-        return FileSeek(from, 0) && same;
+        return same;
     }
 
     b8 FileCopy(const c8* from, const c8* to, u32 timeout)
@@ -2299,7 +2306,9 @@ namespace Tool
         if (!FileOpen(&source, from, OpenModeRead, OpenFlagsShareRead, timeout))
             return false;
 
-        if (FileMatches(source, to))
+        // One buffer to compare and copy with, as the web's stack is small
+        u8 buffer[32 * 1024];
+        if (FileMatches(source, to, buffer, sizeof(buffer)))
         {
             FileClose(source);
             return true;
@@ -2307,28 +2316,19 @@ namespace Tool
 
         c8 temporary[PathCapacity];
         File copy = 0;
-        if (!PathCopy(temporary, to, ".tmp") || !FileOpen(&copy, temporary, OpenModeNewOrOverwrite, 0, TimeoutRemaining(start, timeout)))
+        if (!FileSeek(source, 0) || !PathCopy(temporary, to, ".tmp") || !FileOpen(&copy, temporary, OpenModeNewOrOverwrite, 0, TimeoutRemaining(start, timeout)))
         {
             FileClose(source);
             return false;
         }
 
         // On disk before it replaces anything
-        u8 chunk[64 * 1024];
-        u64 read = sizeof(chunk);
-        b8 success = true;
-        while (success && read == sizeof(chunk))
-            success = FileRead(source, chunk, sizeof(chunk), &read) && FileWrite(copy, chunk, read);
-        success = success && FileFlush(copy);
-        FileClose(copy);
+        u64 read = sizeof(buffer);
+        b8 written = true;
+        while (written && read == sizeof(buffer))
+            written = FileRead(source, buffer, sizeof(buffer), &read) && FileWrite(copy, buffer, read);
+        written = written && FileFlush(copy);
         FileClose(source);
-
-        if (success)
-            success = FileMove(temporary, to, TimeoutRemaining(start, timeout));
-
-        if (!success)
-            FileDelete(temporary, TimeoutRemaining(start, timeout));
-
-        return success;
+        return FileReplaceEnd(copy, temporary, to, written, start, timeout);
     }
 }

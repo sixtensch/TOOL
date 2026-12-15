@@ -119,7 +119,7 @@ static void TestFiles()
 	AllocatorDealloc(Allocator(), all);
 
 	// Copied whole over what is there, past one piece and on a piece's edge, leaving no temporary file behind
-	const u64 pieceSize = 64 * 1024;
+	const u64 pieceSize = 32 * 1024;
 	for (u32 i = 0; i < 3; i++)
 	{
 		u64 copied = i == 0 ? longSize : i == 1 ? pieceSize : 2 * pieceSize + 1;

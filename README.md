@@ -25,7 +25,7 @@ Goals:
 | `vector.h` / `matrix.h` / `quaternion.h` / `box.h` | Vectors, column-major matrices, quaternions, AABBs |
 | `color.h` | Byte and float colors, HSV/HSL |
 | `atomic.h` / `threading.h` | Atomics, acquire and release among them, threads and zero-init primitives (mutex, semaphore, ...) on futex-style waits |
-| `io.h` | Files and directories with UTF-8 paths, whole files written only where they differ, the system's folders, and watching directories for changes |
+| `io.h` | Files and directories with UTF-8 paths, whole files written or copied only where they differ, the system's folders, and watching directories for changes |
 | `process.h` | Starting programs, reading what they print and waiting for them to end, or running one to its end, stoppable from another thread; ending one ends what it started |
 | `network.h` | IPv4/IPv6 addresses, name lookup, non-blocking TCP and UDP sockets, polling |
 | `http.h` | URLs, a polled HTTP/1.1 server and client, WebSocket both ends (the browser's on the web) |

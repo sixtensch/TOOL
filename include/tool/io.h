@@ -135,7 +135,8 @@ namespace Tool
 
 	// Copies the file at 'from' over whatever file is at 'to', replacing it as FileWriteAll does, in pieces without
 	// allocating. A 'to' already holding the same bytes is left as it is, its time of change too. 'to's directory must
-	// exist. 'timeout' covers the whole copy.
+	// exist. Only the bytes are copied: a new file's permissions are the system's defaults, so on Unix a copied
+	// executable can't run until made so. 'timeout' covers the whole copy.
 	b8 FileCopy(const c8* from, const c8* to, u32 timeout = fileRetryTimeout);
 
 	//~ Paths
