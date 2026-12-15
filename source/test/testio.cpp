@@ -117,6 +117,45 @@ static void TestFiles()
 	TOOL_ASSERT(FileReadAll("tooltest_io/a/same.bin", &all, &allSize, Allocator()));
 	TOOL_ASSERT(allSize == 5 && memcmp(all, "short", 6) == 0);
 	AllocatorDealloc(Allocator(), all);
+
+	// Copied whole over what is there, past one piece and on a piece's edge, leaving no temporary file behind
+	const u64 pieceSize = 64 * 1024;
+	for (u32 i = 0; i < 3; i++)
+	{
+		u64 copied = i == 0 ? longSize : i == 1 ? pieceSize : 2 * pieceSize + 1;
+		u8* pieces = (u8*)AllocatorAlloc(Allocator(), copied);
+		for (u64 j = 0; j < copied; j++)
+			pieces[j] = Pattern(j + i);
+		TOOL_ASSERT(FileWriteAll("tooltest_io/a/original.bin", pieces, copied));
+		TOOL_ASSERT(FileCopy("tooltest_io/a/original.bin", "tooltest_io/a/copy.bin"));
+		TOOL_ASSERT(FileReadAll("tooltest_io/a/copy.bin", &all, &allSize, Allocator()));
+		TOOL_ASSERT(allSize == copied && memcmp(all, pieces, copied) == 0);
+		AllocatorDealloc(Allocator(), all);
+		AllocatorDealloc(Allocator(), pieces);
+	}
+	TOOL_ASSERT(!FileExists("tooltest_io/a/copy.bin.tmp"));
+
+	// A copy already the same is left alone, its time of change too, and one differing in its last byte isn't
+	TOOL_ASSERT(FileWriteAll("tooltest_io/a/original.bin", longData, longSize));
+	TOOL_ASSERT(FileCopy("tooltest_io/a/original.bin", "tooltest_io/a/copy.bin"));
+	TOOL_ASSERT(PathInfoGet("tooltest_io/a/copy.bin", &written));
+	ThreadSleep(50);
+	TOOL_ASSERT(FileCopy("tooltest_io/a/original.bin", "tooltest_io/a/copy.bin"));
+	TOOL_ASSERT(PathInfoGet("tooltest_io/a/copy.bin", &kept) && kept.modified == written.modified);
+	longData[longSize - 1]++;
+	TOOL_ASSERT(FileWriteAll("tooltest_io/a/original.bin", longData, longSize));
+	TOOL_ASSERT(FileCopy("tooltest_io/a/original.bin", "tooltest_io/a/copy.bin"));
+	TOOL_ASSERT(FileReadAll("tooltest_io/a/copy.bin", &all, &allSize, Allocator()));
+	TOOL_ASSERT(allSize == longSize && memcmp(all, longData, longSize) == 0);
+	AllocatorDealloc(Allocator(), all);
+
+	// An empty file copies, and a missing source or directory fails, leaving 'to' as it was
+	TOOL_ASSERT(FileWriteAll("tooltest_io/a/empty.bin", "", 0));
+	TOOL_ASSERT(FileCopy("tooltest_io/a/empty.bin", "tooltest_io/a/copy.bin"));
+	TOOL_ASSERT(PathInfoGet("tooltest_io/a/copy.bin", &kept) && kept.size == 0);
+	TOOL_ASSERT(!FileCopy("tooltest_io/a/missing", "tooltest_io/a/copy.bin"));
+	TOOL_ASSERT(!FileCopy("tooltest_io/a/empty.bin", "tooltest_io/a/missing/copy.bin"));
+	TOOL_ASSERT(FileExists("tooltest_io/a/copy.bin") && !FileExists("tooltest_io/a/missing/copy.bin.tmp"));
 	AllocatorDealloc(Allocator(), longData);
 
 	AllocatorDealloc(Allocator(), data);

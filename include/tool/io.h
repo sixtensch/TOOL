@@ -133,6 +133,11 @@ namespace Tool
 	// so what watches it or builds from it sees nothing new.
 	b8 FileWriteAllIfDifferent(const c8* path, const void* data, u64 size, u32 timeout = fileRetryTimeout);
 
+	// Copies the file at 'from' over whatever file is at 'to', replacing it as FileWriteAll does, in pieces without
+	// allocating. A 'to' already holding the same bytes is left as it is, its time of change too. 'to's directory must
+	// exist. 'timeout' covers the whole copy.
+	b8 FileCopy(const c8* from, const c8* to, u32 timeout = fileRetryTimeout);
+
 	//~ Paths
 
 	b8 PathInfoGet(const c8* path, PathInfo* outInfo); // False if nothing is there

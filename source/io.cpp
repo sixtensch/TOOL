@@ -2263,4 +2263,72 @@ namespace Tool
     {
         return FileHolds(path, data, size) || FileWriteAll(path, data, size, timeout);
     }
+
+    // Whether the open file 'from' and the file at 'to' hold the same bytes, 'from' then back at its start. False for
+    // anything it can't read, which a copy then tries
+    static b8 FileMatches(File from, const c8* to)
+    {
+        PathInfo info = {};
+        u64 size = FileSize(from);
+        if (!PathInfoGet(to, &info) || info.directory || info.size != size)
+            return false;
+
+        File file = 0;
+        if (!FileOpen(&file, to, OpenModeRead, OpenFlagsShareRead, 0))
+            return false;
+
+        u8 mine[16 * 1024];
+        u8 theirs[16 * 1024];
+        b8 same = FileSize(file) == size;
+        for (u64 at = 0; same && at < size;)
+        {
+            u64 want = size - at < sizeof(mine) ? size - at : sizeof(mine);
+            u64 read = 0;
+            u64 readTheirs = 0;
+            same = FileRead(from, mine, want, &read) && read == want && FileRead(file, theirs, want, &readTheirs) && readTheirs == want && MemoryEqual(mine, theirs, want);
+            at += want;
+        }
+        FileClose(file);
+        return FileSeek(from, 0) && same;
+    }
+
+    b8 FileCopy(const c8* from, const c8* to, u32 timeout)
+    {
+        Timepoint start = TimepointNow();
+        File source = 0;
+        if (!FileOpen(&source, from, OpenModeRead, OpenFlagsShareRead, timeout))
+            return false;
+
+        if (FileMatches(source, to))
+        {
+            FileClose(source);
+            return true;
+        }
+
+        c8 temporary[PathCapacity];
+        File copy = 0;
+        if (!PathCopy(temporary, to, ".tmp") || !FileOpen(&copy, temporary, OpenModeNewOrOverwrite, 0, TimeoutRemaining(start, timeout)))
+        {
+            FileClose(source);
+            return false;
+        }
+
+        // On disk before it replaces anything
+        u8 chunk[64 * 1024];
+        u64 read = sizeof(chunk);
+        b8 success = true;
+        while (success && read == sizeof(chunk))
+            success = FileRead(source, chunk, sizeof(chunk), &read) && FileWrite(copy, chunk, read);
+        success = success && FileFlush(copy);
+        FileClose(copy);
+        FileClose(source);
+
+        if (success)
+            success = FileMove(temporary, to, TimeoutRemaining(start, timeout));
+
+        if (!success)
+            FileDelete(temporary, TimeoutRemaining(start, timeout));
+
+        return success;
+    }
 }

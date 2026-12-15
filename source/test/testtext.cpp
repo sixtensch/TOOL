@@ -214,6 +214,14 @@ static void TestCodepoints()
 	TOOL_ASSERT(S8DecodeCodepoint(cut, &index) == 0xFFFD && index == 2 && S8DecodeCodepoint(cut, &index) == 'a');
 	TOOL_ASSERT(S8CodepointCount(S8("a\x80" "b")) == 3);
 	TOOL_ASSERT(S8IsValidUTF8(S8("\xEF\xBF\xBD"))); // A U+FFFD in the text is valid
+
+	// A byte order mark is its three bytes at the start, whole, or nothing
+	TOOL_ASSERT(S8ByteOrderMarkSize(S8("\xEF\xBB\xBF" "text")) == 3);
+	TOOL_ASSERT(S8ByteOrderMarkSize(S8("\xEF\xBB\xBF")) == 3);
+	TOOL_ASSERT(S8ByteOrderMarkSize(S8("\xEF\xBB")) == 0);
+	TOOL_ASSERT(S8ByteOrderMarkSize(S8("text\xEF\xBB\xBF")) == 0);
+	TOOL_ASSERT(S8ByteOrderMarkSize(S8("\xEF\xBF\xBD")) == 0);
+	TOOL_ASSERT(S8ByteOrderMarkSize(S8("")) == 0);
 }
 
 static void TestUTF16()

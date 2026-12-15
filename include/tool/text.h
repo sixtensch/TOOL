@@ -151,6 +151,7 @@ namespace Tool
 	u32 CodepointEncodeUTF8(u32 codepoint, c8* outBytes); // Writes 1 to 4 bytes and returns how many
 	u64 S8CodepointCount(s8 string);
 	b8 S8IsValidUTF8(s8 string);
+	u64 S8ByteOrderMarkSize(s8 string); // The bytes a UTF-8 byte order mark opening it takes: 3, or 0 for none
 
 	//~ UTF-16
 	// Invalid input converts to U+FFFD.

@@ -638,6 +638,12 @@ namespace Tool
         return true;
     }
 
+    u64 S8ByteOrderMarkSize(s8 string)
+    {
+        const u8* bytes = (const u8*)string.str;
+        return string.size >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+    }
+
 
 
     //- UTF-16
