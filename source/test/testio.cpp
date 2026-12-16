@@ -162,6 +162,76 @@ static void TestFiles()
 	AllocatorDealloc(Allocator(), back);
 }
 
+// Whether the file at 'path' holds exactly 'text'
+static b8 Holds(const c8* path, const c8* text)
+{
+	void* data = nullptr;
+	u64 size = 0;
+	if (!FileReadAll(path, &data, &size, Allocator()))
+		return false;
+	b8 same = size == strlen(text) && memcmp(data, text, size) == 0;
+	AllocatorDealloc(Allocator(), data);
+	return same;
+}
+
+// Whether 'text' made a name, into a buffer of 'capacity' bytes, is 'expected'
+static b8 NameMade(const c8* text, const c8* expected, u32 capacity = 256)
+{
+	c8 name[256];
+	PathNameMake(text, name, capacity);
+	return strcmp(name, expected) == 0;
+}
+
+// Any text made a name a file can take on every system
+static void TestNames()
+{
+	// What no system lets a name hold goes, and so do the dots and spaces it would end with
+	TOOL_ASSERT(NameMade("Willow: Shooter", "Willow Shooter"));
+	TOOL_ASSERT(NameMade("a/b\\c:d*e?f\"g<h>i|j", "abcdefghij"));
+	TOOL_ASSERT(NameMade("\x01tab\there\x7F", "tabhere\x7F"));
+	TOOL_ASSERT(NameMade("name. . .", "name") && NameMade(".hidden", ".hidden") && NameMade("  lead", "  lead"));
+	TOOL_ASSERT(NameMade("...", "") && NameMade("", "") && NameMade(":?*", ""));
+	TOOL_ASSERT(NameMade("\xC3\xBC" "ber \xE2\x9C\x93", "\xC3\xBC" "ber \xE2\x9C\x93"));
+
+	// Windows' device names, in any case and with or without an extension, take a '_'; longer names are names
+	TOOL_ASSERT(NameMade("con", "con_") && NameMade("NUL.txt", "NUL_.txt") && NameMade("Aux.tar.gz", "Aux_.tar.gz"));
+	TOOL_ASSERT(NameMade("CON .txt", "CON_ .txt") && NameMade("prn.", "prn_"));
+	TOOL_ASSERT(NameMade("COM1", "COM1_") && NameMade("lpt9.log", "lpt9_.log") && NameMade("COM0", "COM0_"));
+	TOOL_ASSERT(NameMade("LPT\xC2\xB9", "LPT\xC2\xB9_") && NameMade("COM\xC2\xB3.x", "COM\xC2\xB3_.x"));
+	TOOL_ASSERT(NameMade("console", "console") && NameMade("COM10", "COM10") && NameMade("COMA", "COMA") && NameMade("xCON", "xCON"));
+
+	// At most 255 bytes, or what the buffer holds, cut between UTF-8 characters and before trailing dots
+	c8 longText[400];
+	c8 expected[256];
+	memset(longText, 'a', 300);
+	longText[300] = 0;
+	memset(expected, 'a', 255);
+	expected[255] = 0;
+	TOOL_ASSERT(NameMade(longText, expected));
+	memcpy(longText + 254, "\xC3\xBC", 3);
+	expected[254] = 0;
+	TOOL_ASSERT(NameMade(longText, expected));
+	memcpy(longText + 253, "\xE2\x9C\x93", 4);
+	expected[253] = 0;
+	TOOL_ASSERT(NameMade(longText, expected));
+	TOOL_ASSERT(NameMade("abcdef", "abc", 4) && NameMade("ab.cd", "ab", 4) && NameMade("a\xC3\xBC", "a", 3) && NameMade("x", "", 1));
+	TOOL_ASSERT(NameMade("CON", "CO_", 4) && NameMade("CONSOLE", "CO_", 4) && NameMade("COM1", "CO_1", 5));
+
+	// Each names a file that can be written and read back
+	const c8* texts[] = { "Willow: Shooter?. ", "nul", "COM1.txt", "a|b" };
+	const c8* names[] = { "Willow Shooter", "nul_", "COM1_.txt", "ab" };
+	for (u32 i = 0; i < 4; i++)
+	{
+		c8 name[256];
+		c8 path[300];
+		PathNameMake(texts[i], name, sizeof(name));
+		TOOL_ASSERT(strcmp(name, names[i]) == 0, "%s", name);
+		snprintf(path, sizeof(path), "tooltest_io/%s", name);
+		TOOL_ASSERT(FileWriteAll(path, "n", 1), "%s", ErrorMessage());
+		TOOL_ASSERT(Holds(path, "n") && FileDelete(path));
+	}
+}
+
 static void TestPaths()
 {
 	// Info for files and directories, with times on the same clock as SystemTimepointNow.
@@ -519,6 +589,7 @@ void TestIO()
 	TOOL_ASSERT(DirectoryCreate("tooltest_io/a/b/c/"));
 
 	TestFiles();
+	TestNames();
 	TestPaths();
 	TestListing();
 	TestLongPaths();

@@ -2066,6 +2066,95 @@ namespace Tool
         return PathInfoGet(path, &info) && info.directory;
     }
 
+    // Bytes in the longest name most file systems take: ext4's and APFS's limit, and within NTFS's 255 UTF-16 units
+    static constexpr u32 PathNameCapacity = 255;
+
+    static b8 PathNameReserved(c8 c)
+    {
+        if ((u8)c < 0x20)
+            return true;
+        for (const c8* each = "/\\:*?\"<>|"; *each != 0; each++)
+        {
+            if (c == *each)
+                return true;
+        }
+        return false;
+    }
+
+    static c8 PathNameUpper(c8 c)
+    {
+        return c >= 'a' && c <= 'z' ? (c8)(c - 'a' + 'A') : c;
+    }
+
+    // Where 'name' is a Windows device name before its extension, that name's length, else 0. Windows ignores spaces
+    // after one, and takes a digit or a superscript 1, 2 or 3 after COM and LPT.
+    static u32 PathNameDevice(const c8* name, u32 size)
+    {
+        u32 base = 0;
+        while (base < size && name[base] != '.')
+            base++;
+        u32 device = base;
+        while (device > 0 && name[device - 1] == ' ')
+            device--;
+
+        c8 head[3] = {};
+        for (u32 i = 0; i < 3 && i < device; i++)
+            head[i] = PathNameUpper(name[i]);
+
+        b8 three = device == 3 && ((head[0] == 'C' && head[1] == 'O' && head[2] == 'N') || (head[0] == 'P' && head[1] == 'R' && head[2] == 'N') ||
+                                   (head[0] == 'A' && head[1] == 'U' && head[2] == 'X') || (head[0] == 'N' && head[1] == 'U' && head[2] == 'L'));
+        b8 port = device >= 4 && ((head[0] == 'C' && head[1] == 'O' && head[2] == 'M') || (head[0] == 'L' && head[1] == 'P' && head[2] == 'T'));
+        b8 digit = port && device == 4 && name[3] >= '0' && name[3] <= '9';
+        b8 superscript = port && device == 5 && name[3] == '\xC2' && (name[4] == '\xB9' || name[4] == '\xB2' || name[4] == '\xB3');
+        return three || digit || superscript ? device : 0;
+    }
+
+    void PathNameMake(const c8* text, c8* outName, u32 capacity)
+    {
+        TOOL_ASSERT(capacity > 0);
+        u32 limit = capacity - 1 < PathNameCapacity ? capacity - 1 : PathNameCapacity;
+
+        // What no system lets a name hold goes, all of it ASCII, so UTF-8 characters stay whole
+        u32 size = 0;
+        const c8* c = text;
+        for (; *c != 0; c++)
+        {
+            if (PathNameReserved(*c))
+                continue;
+            if (size == limit)
+                break;
+            outName[size++] = *c;
+        }
+
+        // Cut between characters: a continuation byte left over means the last one was split
+        if (*c != 0 && ((u8)*c & 0xC0) == 0x80)
+        {
+            while (size > 0 && ((u8)outName[size - 1] & 0xC0) == 0x80)
+                size--;
+            if (size > 0)
+                size--;
+        }
+
+        // Windows drops dots and spaces a name ends with, so "a." and "a" would be one file
+        while (size > 0 && (outName[size - 1] == '.' || outName[size - 1] == ' '))
+            size--;
+
+        // A device name opens the device rather than a file; one more character makes it a name. With no room for it,
+        // the character takes the place of the device name's third letter, ASCII in every one.
+        u32 device = PathNameDevice(outName, size);
+        if (device > 0 && size < limit)
+        {
+            for (u32 i = size; i > device; i--)
+                outName[i] = outName[i - 1];
+            outName[device] = '_';
+            size++;
+        }
+        else if (device > 0)
+            outName[2] = '_';
+
+        outName[size] = 0;
+    }
+
     // Creates each parent on the way quietly and once, as some can't be created but exist, like a drive or the root.
     b8 DirectoryCreate(const c8* path, u32 timeout)
     {

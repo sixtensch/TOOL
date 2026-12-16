@@ -172,6 +172,12 @@ namespace Tool
 	// '/' but a root's. Worked out from the text alone: the path needn't exist, and links aren't followed.
 	b8 PathAbsolute(const c8* path, c8* outPath, u32 capacity);
 
+	// 'text', such as a title, made a name any system lets a file or directory take: control characters and
+	// / \ : * ? " < > | dropped, then the dots and spaces it would end with; cut to 255 bytes between UTF-8 characters;
+	// and a Windows device name (CON, NUL, COM1, LPT1...), with an extension or not, given a '_' after it ("CON_.txt").
+	// Empty where nothing is left.
+	void PathNameMake(const c8* text, c8* outName, u32 capacity);
+
 	//~ Directory listing
 	// DirectoryIterator iterator;
 	// if (DirectoryOpen(&iterator, "assets"))
