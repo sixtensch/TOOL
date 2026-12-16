@@ -33,6 +33,23 @@ static b8 TemporaryLeft(const c8* directory, const c8* kept = "")
 	return left;
 }
 
+// Whether the file at 'path' holds exactly 'size' bytes of 'data'
+static b8 Holds(const c8* path, const void* data, u64 size)
+{
+	void* read = nullptr;
+	u64 readSize = 0;
+	if (!FileReadAll(path, &read, &readSize, Allocator()))
+		return false;
+	b8 same = readSize == size && memcmp(read, data, size) == 0;
+	AllocatorDealloc(Allocator(), read);
+	return same;
+}
+
+static b8 Holds(const c8* path, const c8* text)
+{
+	return Holds(path, text, strlen(text));
+}
+
 static void TestFiles()
 {
 	const c8* path = "tooltest_io/a/file.bin";
@@ -98,17 +115,13 @@ static void TestFiles()
 
 	TOOL_ASSERT(FileWriteAll("tooltest_io/a/whole.bin", data, size));
 	TOOL_ASSERT(FileWriteAll("tooltest_io/a/whole.bin", "replaced", 8));
-	TOOL_ASSERT(FileReadAll("tooltest_io/a/whole.bin", &all, &allSize, Allocator()));
-	TOOL_ASSERT(allSize == 8 && memcmp(all, "replaced", 9) == 0);
-	AllocatorDealloc(Allocator(), all);
+	TOOL_ASSERT(Holds("tooltest_io/a/whole.bin", "replaced"));
 	TOOL_ASSERT(!TemporaryLeft("tooltest_io/a"));
 	TOOL_ASSERT(!FileReadAll("tooltest_io/a/missing", &all, &allSize, Allocator()) && all == nullptr);
 
 	// Not durable, the same once read back, replacing as one step all the same
 	TOOL_ASSERT(FileWriteAll("tooltest_io/a/quick.bin", "quick", 5, fileRetryTimeout, false));
-	TOOL_ASSERT(FileReadAll("tooltest_io/a/quick.bin", &all, &allSize, Allocator()));
-	TOOL_ASSERT(allSize == 5 && memcmp(all, "quick", 6) == 0);
-	AllocatorDealloc(Allocator(), all);
+	TOOL_ASSERT(Holds("tooltest_io/a/quick.bin", "quick"));
 	TOOL_ASSERT(!TemporaryLeft("tooltest_io/a"));
 
 	// Written only where it differs: the same bytes leave the file and its time of change alone, past one chunk too
@@ -125,13 +138,9 @@ static void TestFiles()
 	TOOL_ASSERT(PathInfoGet("tooltest_io/a/same.bin", &kept) && kept.modified == written.modified);
 	longData[longSize - 1]++;
 	TOOL_ASSERT(FileWriteAllIfDifferent("tooltest_io/a/same.bin", longData, longSize));
-	TOOL_ASSERT(FileReadAll("tooltest_io/a/same.bin", &all, &allSize, Allocator()));
-	TOOL_ASSERT(allSize == longSize && memcmp(all, longData, longSize) == 0);
-	AllocatorDealloc(Allocator(), all);
+	TOOL_ASSERT(Holds("tooltest_io/a/same.bin", longData, longSize));
 	TOOL_ASSERT(FileWriteAllIfDifferent("tooltest_io/a/same.bin", "short", 5));
-	TOOL_ASSERT(FileReadAll("tooltest_io/a/same.bin", &all, &allSize, Allocator()));
-	TOOL_ASSERT(allSize == 5 && memcmp(all, "short", 6) == 0);
-	AllocatorDealloc(Allocator(), all);
+	TOOL_ASSERT(Holds("tooltest_io/a/same.bin", "short"));
 
 	// Copied whole over what is there, past one piece and on a piece's edge, leaving no temporary file behind
 	const u64 pieceSize = 32 * 1024;
@@ -143,9 +152,7 @@ static void TestFiles()
 			pieces[j] = Pattern(j + i);
 		TOOL_ASSERT(FileWriteAll("tooltest_io/a/original.bin", pieces, copied));
 		TOOL_ASSERT(FileCopy("tooltest_io/a/original.bin", "tooltest_io/a/copy.bin"));
-		TOOL_ASSERT(FileReadAll("tooltest_io/a/copy.bin", &all, &allSize, Allocator()));
-		TOOL_ASSERT(allSize == copied && memcmp(all, pieces, copied) == 0);
-		AllocatorDealloc(Allocator(), all);
+		TOOL_ASSERT(Holds("tooltest_io/a/copy.bin", pieces, copied));
 		AllocatorDealloc(Allocator(), pieces);
 	}
 	TOOL_ASSERT(!TemporaryLeft("tooltest_io/a"));
@@ -160,9 +167,7 @@ static void TestFiles()
 	longData[longSize - 1]++;
 	TOOL_ASSERT(FileWriteAll("tooltest_io/a/original.bin", longData, longSize));
 	TOOL_ASSERT(FileCopy("tooltest_io/a/original.bin", "tooltest_io/a/copy.bin"));
-	TOOL_ASSERT(FileReadAll("tooltest_io/a/copy.bin", &all, &allSize, Allocator()));
-	TOOL_ASSERT(allSize == longSize && memcmp(all, longData, longSize) == 0);
-	AllocatorDealloc(Allocator(), all);
+	TOOL_ASSERT(Holds("tooltest_io/a/copy.bin", longData, longSize));
 
 	// An empty file copies, and a missing source or directory fails, leaving 'to' as it was
 	TOOL_ASSERT(FileWriteAll("tooltest_io/a/empty.bin", "", 0));
@@ -175,18 +180,6 @@ static void TestFiles()
 
 	AllocatorDealloc(Allocator(), data);
 	AllocatorDealloc(Allocator(), back);
-}
-
-// Whether the file at 'path' holds exactly 'text'
-static b8 Holds(const c8* path, const c8* text)
-{
-	void* data = nullptr;
-	u64 size = 0;
-	if (!FileReadAll(path, &data, &size, Allocator()))
-		return false;
-	b8 same = size == strlen(text) && memcmp(data, text, size) == 0;
-	AllocatorDealloc(Allocator(), data);
-	return same;
 }
 
 // Each whole-file write has a temporary of its own, so no file is ever written over but its target: a folder holding
@@ -286,6 +279,29 @@ static void TestNames()
 		snprintf(path, sizeof(path), "tooltest_io/%s", name);
 		TOOL_ASSERT(FileWriteAll(path, "n", 1), "%s", ErrorMessage());
 		TOOL_ASSERT(Holds(path, "n") && FileDelete(path));
+	}
+
+	// The longest, of one-byte characters and of three, are written and copied through temporaries cut to fit
+	c8 longest[2][256];
+	memset(longest[0], 'a', 255);
+	longest[0][255] = 0;
+	for (u32 i = 0; i < 85; i++)
+		memcpy(longest[1] + 3 * i, "\xE2\x9C\x93", 3);
+	longest[1][255] = 0;
+	TOOL_ASSERT(DirectoryCreate("tooltest_io/longest"));
+	for (u32 i = 0; i < 2; i++)
+	{
+		c8 name[256];
+		PathNameMake(longest[i], name, sizeof(name));
+		TOOL_ASSERT(strcmp(name, longest[i]) == 0);
+		c8 path[300];
+		c8 copy[300];
+		snprintf(path, sizeof(path), "tooltest_io/longest/%s", name);
+		snprintf(copy, sizeof(copy), "tooltest_io/longest/%s", longest[1 - i]);
+		TOOL_ASSERT(FileWriteAll(path, "long", 4), "%s", ErrorMessage());
+		TOOL_ASSERT(FileCopy(path, copy), "%s", ErrorMessage());
+		TOOL_ASSERT(Holds(path, "long") && Holds(copy, "long") && !TemporaryLeft("tooltest_io/longest"));
+		TOOL_ASSERT(FileDelete(path) && FileDelete(copy));
 	}
 }
 
@@ -489,10 +505,7 @@ static void TestLongPaths()
 	snprintf(file, sizeof(file), "%s/../file_in_a_long_path.txt", path);
 	TOOL_ASSERT(FileWriteAll(file, "deep", 4));
 
-	void* data = nullptr;
-	u64 size = 0;
-	TOOL_ASSERT(FileReadAll(file, &data, &size, Allocator()) && size == 4 && memcmp(data, "deep", 4) == 0);
-	AllocatorDealloc(Allocator(), data);
+	TOOL_ASSERT(Holds(file, "deep"));
 
 	PathInfo info = {};
 	TOOL_ASSERT(PathInfoGet(file, &info) && info.size == 4);
@@ -559,10 +572,7 @@ static void TestHeld()
 	TOOL_ASSERT(FileWriteAll(path, "new", 3, 5000), "%s", ErrorMessage());
 	ThreadJoin(thread);
 
-	void* data = nullptr;
-	u64 size = 0;
-	TOOL_ASSERT(FileReadAll(path, &data, &size, Allocator()) && size == 3 && memcmp(data, "new", 3) == 0);
-	AllocatorDealloc(Allocator(), data);
+	TOOL_ASSERT(Holds(path, "new"));
 	TOOL_ASSERT(FileDelete(path));
 #endif
 }

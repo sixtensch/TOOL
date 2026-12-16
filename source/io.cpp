@@ -4,6 +4,7 @@
 #include "hash.h"
 #include "mathematics.h"
 #include "process.h"
+#include "text.h"
 
 
 
@@ -2084,11 +2085,6 @@ namespace Tool
         return false;
     }
 
-    static c8 PathNameUpper(c8 c)
-    {
-        return c >= 'a' && c <= 'z' ? (c8)(c - 'a' + 'A') : c;
-    }
-
     // Where 'name' is a Windows device name before its extension, that name's length, else 0. Windows ignores spaces
     // after one, and takes a digit or a superscript 1, 2 or 3 after COM and LPT.
     static u32 PathNameDevice(const c8* name, u32 size)
@@ -2102,7 +2098,7 @@ namespace Tool
 
         c8 head[3] = {};
         for (u32 i = 0; i < 3 && i < device; i++)
-            head[i] = PathNameUpper(name[i]);
+            head[i] = C8ToUpper(name[i]);
 
         b8 three = device == 3 && ((head[0] == 'C' && head[1] == 'O' && head[2] == 'N') || (head[0] == 'P' && head[1] == 'R' && head[2] == 'N') ||
                                    (head[0] == 'A' && head[1] == 'U' && head[2] == 'X') || (head[0] == 'N' && head[1] == 'U' && head[2] == 'L'));
@@ -2310,27 +2306,48 @@ namespace Tool
     static constexpr u32 FileTemporaryAttempts = 8;
 
     // Opens a new, empty temporary beside 'path' as 'outFile', its path in 'outTemporary': "<path>.<8 hex digits>.tmp",
-    // the digits mixed from the process, the time and a count of writes, created only where nothing has that name, so
-    // no file there is ever written over, another write's temporary included.
+    // the digits mixed from the process, the time and a count of writes, and the name in 'path' cut between UTF-8
+    // characters where the temporary's would pass PathNameCapacity. Created only where nothing has that name, so no
+    // file there is ever written over, another write's temporary included.
     static b8 FileTemporaryOpen(const c8* path, c8* outTemporary, File* outFile, Timepoint start, u32 timeout)
     {
+        c8 suffix[] = ".00000000.tmp";
+        constexpr u32 suffixSize = sizeof(suffix) - 1;
+
+        // What of 'path' the temporary keeps: all of it, or its name cut to leave the suffix room
+        u32 size = 0;
+        u32 name = 0;
+        for (; path[size] != 0; size++)
+        {
+            if (PathIsSeparator(path[size]))
+                name = size + 1;
+        }
+        u32 kept = size;
+        if (size - name + suffixSize > PathNameCapacity)
+        {
+            kept = name + PathNameCapacity - suffixSize;
+            while (kept > name && ((u8)path[kept] & 0xC0) == 0x80)
+                kept--;
+        }
+        if (kept + suffixSize >= PathCapacity)
+            return TOOL_FAIL("Path too long: %.64s...", path);
+
         for (u32 attempt = 0; attempt < FileTemporaryAttempts; attempt++)
         {
             u64 seed[3] = { ProcessCurrentId(), (u64)TimepointNow(), AtomicU64Add(&fileTemporaryCount, 1) };
             u64 mixed = HashRapid(seed, sizeof(seed));
-
-            c8 suffix[] = ".00000000.tmp";
             for (u32 i = 0; i < 8; i++)
                 suffix[1 + i] = "0123456789abcdef"[(mixed >> (28 - 4 * i)) & 0xF];
-            if (!PathCopy(outTemporary, path, suffix))
-                return false;
 
-            if (FileOpen(outFile, outTemporary, OpenModeNew, 0, TimeoutRemaining(start, timeout)))
-                return true;
+            for (u32 i = 0; i < kept; i++)
+                outTemporary[i] = path[i];
+            for (u32 i = 0; i <= suffixSize; i++)
+                outTemporary[kept + i] = suffix[i];
 
+            // A name taken is passed over before opening, so it records no failure; one taken in between fails the write
             PathInfo info = {};
             if (!PathInfoGet(outTemporary, &info))
-                return false;
+                return FileOpen(outFile, outTemporary, OpenModeNew, 0, TimeoutRemaining(start, timeout));
         }
         return TOOL_FAIL("No free temporary name beside %s.", path);
     }
