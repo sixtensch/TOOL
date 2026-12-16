@@ -18,6 +18,21 @@ static u8 Pattern(u64 i)
 	return (u8)(i * 131 + (i >> 9));
 }
 
+// Whether 'directory' holds a whole-file write's temporary: a name ending in ".tmp" but 'kept', one the test made
+static b8 TemporaryLeft(const c8* directory, const c8* kept = "")
+{
+	DirectoryIterator iterator;
+	TOOL_ASSERT(DirectoryOpen(&iterator, directory));
+	b8 left = false;
+	while (DirectoryNext(&iterator))
+	{
+		u64 length = strlen(iterator.name);
+		left = left || (length > 4 && strcmp(iterator.name + length - 4, ".tmp") == 0 && strcmp(iterator.name, kept) != 0);
+	}
+	DirectoryClose(&iterator);
+	return left;
+}
+
 static void TestFiles()
 {
 	const c8* path = "tooltest_io/a/file.bin";
@@ -86,7 +101,7 @@ static void TestFiles()
 	TOOL_ASSERT(FileReadAll("tooltest_io/a/whole.bin", &all, &allSize, Allocator()));
 	TOOL_ASSERT(allSize == 8 && memcmp(all, "replaced", 9) == 0);
 	AllocatorDealloc(Allocator(), all);
-	TOOL_ASSERT(!FileExists("tooltest_io/a/whole.bin.tmp"));
+	TOOL_ASSERT(!TemporaryLeft("tooltest_io/a"));
 	TOOL_ASSERT(!FileReadAll("tooltest_io/a/missing", &all, &allSize, Allocator()) && all == nullptr);
 
 	// Not durable, the same once read back, replacing as one step all the same
@@ -94,7 +109,7 @@ static void TestFiles()
 	TOOL_ASSERT(FileReadAll("tooltest_io/a/quick.bin", &all, &allSize, Allocator()));
 	TOOL_ASSERT(allSize == 5 && memcmp(all, "quick", 6) == 0);
 	AllocatorDealloc(Allocator(), all);
-	TOOL_ASSERT(!FileExists("tooltest_io/a/quick.bin.tmp"));
+	TOOL_ASSERT(!TemporaryLeft("tooltest_io/a"));
 
 	// Written only where it differs: the same bytes leave the file and its time of change alone, past one chunk too
 	const u64 longSize = 40 * 1024;
@@ -133,7 +148,7 @@ static void TestFiles()
 		AllocatorDealloc(Allocator(), all);
 		AllocatorDealloc(Allocator(), pieces);
 	}
-	TOOL_ASSERT(!FileExists("tooltest_io/a/copy.bin.tmp"));
+	TOOL_ASSERT(!TemporaryLeft("tooltest_io/a"));
 
 	// A copy already the same is left alone, its time of change too, and one differing in its last byte isn't
 	TOOL_ASSERT(FileWriteAll("tooltest_io/a/original.bin", longData, longSize));
@@ -155,7 +170,7 @@ static void TestFiles()
 	TOOL_ASSERT(PathInfoGet("tooltest_io/a/copy.bin", &kept) && kept.size == 0);
 	TOOL_ASSERT(!FileCopy("tooltest_io/a/missing", "tooltest_io/a/copy.bin"));
 	TOOL_ASSERT(!FileCopy("tooltest_io/a/empty.bin", "tooltest_io/a/missing/copy.bin"));
-	TOOL_ASSERT(FileExists("tooltest_io/a/copy.bin") && !FileExists("tooltest_io/a/missing/copy.bin.tmp"));
+	TOOL_ASSERT(FileExists("tooltest_io/a/copy.bin") && !DirectoryExists("tooltest_io/a/missing") && !TemporaryLeft("tooltest_io/a"));
 	AllocatorDealloc(Allocator(), longData);
 
 	AllocatorDealloc(Allocator(), data);
@@ -172,6 +187,48 @@ static b8 Holds(const c8* path, const c8* text)
 	b8 same = size == strlen(text) && memcmp(data, text, size) == 0;
 	AllocatorDealloc(Allocator(), data);
 	return same;
+}
+
+// Each whole-file write has a temporary of its own, so no file is ever written over but its target: a folder holding
+// both 'x' and 'x.tmp' copies whole, in either order.
+static void TestTemporaries()
+{
+	TOOL_ASSERT(DirectoryCreate("tooltest_io/pair/from"));
+	TOOL_ASSERT(FileWriteAll("tooltest_io/pair/from/x.tmp", "named as a temporary", 20));
+	TOOL_ASSERT(FileWriteAll("tooltest_io/pair/from/x", "first", 5));
+	TOOL_ASSERT(FileWriteAll("tooltest_io/pair/from/x", "second", 6));
+	TOOL_ASSERT(Holds("tooltest_io/pair/from/x", "second") && Holds("tooltest_io/pair/from/x.tmp", "named as a temporary"));
+
+	for (u32 order = 0; order < 2; order++)
+	{
+		TOOL_ASSERT(DirectoryDeleteTree("tooltest_io/pair/to") && DirectoryCreate("tooltest_io/pair/to"));
+		const c8* names[2] = { order == 0 ? "x.tmp" : "x", order == 0 ? "x" : "x.tmp" };
+		for (const c8* name : names)
+		{
+			c8 from[64];
+			c8 to[64];
+			snprintf(from, sizeof(from), "tooltest_io/pair/from/%s", name);
+			snprintf(to, sizeof(to), "tooltest_io/pair/to/%s", name);
+			TOOL_ASSERT(FileCopy(from, to), "%s", ErrorMessage());
+		}
+		TOOL_ASSERT(Holds("tooltest_io/pair/to/x", "second") && Holds("tooltest_io/pair/to/x.tmp", "named as a temporary"));
+		TOOL_ASSERT(!TemporaryLeft("tooltest_io/pair/to", "x.tmp"));
+	}
+
+	// A copy replacing what differs leaves its neighbour alone too
+	TOOL_ASSERT(FileWriteAll("tooltest_io/pair/to/x", "stale", 5));
+	TOOL_ASSERT(FileCopy("tooltest_io/pair/from/x", "tooltest_io/pair/to/x"));
+	TOOL_ASSERT(Holds("tooltest_io/pair/to/x", "second") && Holds("tooltest_io/pair/to/x.tmp", "named as a temporary"));
+
+	// Writes in a row each take a name afresh, and leave none behind
+	for (u32 i = 0; i < 64; i++)
+	{
+		c8 text[16];
+		snprintf(text, sizeof(text), "write %u", i);
+		TOOL_ASSERT(FileWriteAll("tooltest_io/pair/to/x", text, strlen(text)));
+		TOOL_ASSERT(Holds("tooltest_io/pair/to/x", text));
+	}
+	TOOL_ASSERT(!TemporaryLeft("tooltest_io/pair/to", "x.tmp") && Holds("tooltest_io/pair/to/x.tmp", "named as a temporary"));
 }
 
 // Whether 'text' made a name, into a buffer of 'capacity' bytes, is 'expected'
@@ -491,7 +548,7 @@ static void TestHeld()
 	File file = 0;
 	TOOL_ASSERT(FileOpen(&held, path, OpenModeRead));
 	TOOL_ASSERT(!FileOpen(&file, path, OpenModeRead, 0, 0) && file == 0);
-	TOOL_ASSERT(!FileWriteAll(path, "new", 3, 0) && !FileExists("tooltest_io/held.txt.tmp"));
+	TOOL_ASSERT(!FileWriteAll(path, "new", 3, 0) && !TemporaryLeft("tooltest_io"));
 	TOOL_ASSERT(!FileDelete(path, 0));
 
 	Timepoint start = TimepointNow();
@@ -589,6 +646,7 @@ void TestIO()
 	TOOL_ASSERT(DirectoryCreate("tooltest_io/a/b/c/"));
 
 	TestFiles();
+	TestTemporaries();
 	TestNames();
 	TestPaths();
 	TestListing();

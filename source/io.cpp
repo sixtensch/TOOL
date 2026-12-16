@@ -1,6 +1,9 @@
 #include "io.h"
+#include "atomic.h"
 #include "error.h"
+#include "hash.h"
 #include "mathematics.h"
+#include "process.h"
 
 
 
@@ -2300,6 +2303,38 @@ namespace Tool
         return true;
     }
 
+    // Whole-file writes made by this process, each mixed into its temporary's name
+    static AtomicU64 fileTemporaryCount;
+
+    // Names tried for one temporary before giving up: a name is taken only by another file of that pattern
+    static constexpr u32 FileTemporaryAttempts = 8;
+
+    // Opens a new, empty temporary beside 'path' as 'outFile', its path in 'outTemporary': "<path>.<8 hex digits>.tmp",
+    // the digits mixed from the process, the time and a count of writes, created only where nothing has that name, so
+    // no file there is ever written over, another write's temporary included.
+    static b8 FileTemporaryOpen(const c8* path, c8* outTemporary, File* outFile, Timepoint start, u32 timeout)
+    {
+        for (u32 attempt = 0; attempt < FileTemporaryAttempts; attempt++)
+        {
+            u64 seed[3] = { ProcessCurrentId(), (u64)TimepointNow(), AtomicU64Add(&fileTemporaryCount, 1) };
+            u64 mixed = HashRapid(seed, sizeof(seed));
+
+            c8 suffix[] = ".00000000.tmp";
+            for (u32 i = 0; i < 8; i++)
+                suffix[1 + i] = "0123456789abcdef"[(mixed >> (28 - 4 * i)) & 0xF];
+            if (!PathCopy(outTemporary, path, suffix))
+                return false;
+
+            if (FileOpen(outFile, outTemporary, OpenModeNew, 0, TimeoutRemaining(start, timeout)))
+                return true;
+
+            PathInfo info = {};
+            if (!PathInfoGet(outTemporary, &info))
+                return false;
+        }
+        return TOOL_FAIL("No free temporary name beside %s.", path);
+    }
+
     // Ends a whole-file write to 'temporary', open as 'file': moves it over 'path' where 'written', and deletes it otherwise
     // or where that fails. Whether 'path' now holds what was written
     static b8 FileReplaceEnd(File file, const c8* temporary, const c8* path, b8 written, Timepoint start, u32 timeout)
@@ -2317,13 +2352,10 @@ namespace Tool
 
     b8 FileWriteAll(const c8* path, const void* data, u64 size, u32 timeout, b8 durable)
     {
-        c8 temporary[PathCapacity];
-        if (!PathCopy(temporary, path, ".tmp"))
-            return false;
-
         Timepoint start = TimepointNow();
+        c8 temporary[PathCapacity];
         File file = 0;
-        if (!FileOpen(&file, temporary, OpenModeNewOrOverwrite, 0, timeout))
+        if (!FileTemporaryOpen(path, temporary, &file, start, timeout))
             return false;
 
         // On disk before it replaces anything, where durable
@@ -2405,7 +2437,7 @@ namespace Tool
 
         c8 temporary[PathCapacity];
         File copy = 0;
-        if (!FileSeek(source, 0) || !PathCopy(temporary, to, ".tmp") || !FileOpen(&copy, temporary, OpenModeNewOrOverwrite, 0, TimeoutRemaining(start, timeout)))
+        if (!FileSeek(source, 0) || !FileTemporaryOpen(to, temporary, &copy, start, timeout))
         {
             FileClose(source);
             return false;
